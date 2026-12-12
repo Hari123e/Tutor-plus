@@ -38,6 +38,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -88,6 +89,7 @@ import com.example.util.IntentHelper
 import com.example.viewmodel.AppMode
 import com.example.viewmodel.TuitionViewModel
 import com.example.viewmodel.TutorTab
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.launch
 
 private data class SessionLogTarget(
@@ -126,16 +128,33 @@ fun TutorPulseApp() {
     val authManager = remember(application) { GoogleAuthManager(application) }
     val cloudRepo = remember(application) { CloudSyncRepository(application) }
 
-    val currentUser by authManager.authState.collectAsStateWithLifecycle(initialValue = authManager.currentUser())
+    var currentUser by remember { mutableStateOf(authManager.currentUser()) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    DisposableEffect(authManager) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        authManager.addAuthStateListener(listener)
+        currentUser = authManager.currentUser()
+        onDispose {
+            authManager.removeAuthStateListener(listener)
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (authManager.currentUser() == null) {
             isSigningIn = true
-            authManager.attemptSilentSignIn()
-            isSigningIn = false
+            try {
+                val signedIn = authManager.attemptSilentSignIn(context)
+                if (signedIn != null) {
+                    currentUser = signedIn
+                }
+            } finally {
+                isSigningIn = false
+            }
         }
     }
 
@@ -148,15 +167,22 @@ fun TutorPulseApp() {
                 isSigningIn = isSigningIn,
                 errorMessage = authError,
                 onGoogleSignInClick = {
+                    if (isSigningIn) return@GoogleAuthScreen
                     scope.launch {
                         isSigningIn = true
                         authError = null
-                        when (val result = authManager.signInInteractive(context)) {
-                            is AuthResult.Success -> authError = null
-                            AuthResult.Cancelled -> authError = null
-                            is AuthResult.Error -> authError = result.message
+                        try {
+                            when (val result = authManager.signInInteractive(context)) {
+                                is AuthResult.Success -> {
+                                    authError = null
+                                    currentUser = result.user
+                                }
+                                AuthResult.Cancelled -> authError = null
+                                is AuthResult.Error -> authError = result.message
+                            }
+                        } finally {
+                            isSigningIn = false
                         }
-                        isSigningIn = false
                     }
                 },
                 modifier = Modifier
@@ -175,6 +201,7 @@ fun TutorPulseApp() {
                 onGoogleSignOut = {
                     scope.launch {
                         authManager.signOut()
+                        currentUser = authManager.currentUser()
                     }
                 }
             )
