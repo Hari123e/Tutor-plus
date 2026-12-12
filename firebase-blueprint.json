@@ -1,0 +1,175 @@
+{
+  "databaseId": "ai-studio-android-bindusac-954dfe88-5957-4e59-8485-5f737685e954",
+  "collections": [
+    {
+      "path": "/academies/{academyId}",
+      "description": "Shared Bindu's Academy workspace owned by a Tutor and joined by Students via academyId code.",
+      "fields": {
+        "ownerUid": { "type": "string", "immutable": true },
+        "academyName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tutorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "memberUids": { "type": "array", "elementType": "string", "maxItems": 100 },
+        "batchIds": { "type": "array", "elementType": "string", "maxItems": 50 },
+        "sessionLogIds": { "type": "array", "elementType": "string", "maxItems": 250 },
+        "createdAt": { "type": "timestamp", "immutable": true },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "queries": [
+        "whereEqualTo('ownerUid', uid)",
+        "whereArrayContains('memberUids', uid)"
+      ]
+    },
+    {
+      "path": "/academies/{academyId}/batches/{batchId}",
+      "description": "Tuition batches, schedules, and Google Meet/Zoom links.",
+      "fields": {
+        "ownerUid": { "type": "string", "immutable": true },
+        "academyId": { "type": "string", "immutable": true },
+        "localBatchId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "daysCsv": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "timeSlot": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "meetingLink": { "type": "string", "maxLength": 300 },
+        "defaultMonthlyFee": { "type": "number" },
+        "colorIndex": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "timestamp", "immutable": true },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "queries": [
+        "whereEqualTo('ownerUid', uid)"
+      ]
+    },
+    {
+      "path": "/academies/{academyId}/session_logs/{logId}",
+      "description": "Class topics, cancellation flags, homework assignments, and compressed worksheet images.",
+      "fields": {
+        "ownerUid": { "type": "string", "immutable": true },
+        "academyId": { "type": "string", "immutable": true },
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "localBatchId": { "type": "number" },
+        "dateIso": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "topicTaught": { "type": "string", "maxLength": 500 },
+        "homeworkAssigned": { "type": "string", "maxLength": 1000 },
+        "homeworkStatus": { "type": "string", "enum": ["ASSIGNED", "IN_REVIEW", "COMPLETED", "NONE"] },
+        "cancelled": { "type": "boolean" },
+        "cancellationNote": { "type": "string", "maxLength": 300 },
+        "homeworkImageBase64": { "type": "string", "maxLength": 250000 },
+        "homeworkImageOriginalKb": { "type": "number" },
+        "homeworkImageCompressedKb": { "type": "number" },
+        "homeworkImageCleared": { "type": "boolean" },
+        "createdAt": { "type": "timestamp", "immutable": true },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "queries": [
+        "whereEqualTo('ownerUid', uid)"
+      ]
+    },
+    {
+      "path": "/academies/{academyId}/enrollments/{studentUid}",
+      "description": "Student-created link request tying a signed-in Google account to their Academy profile.",
+      "fields": {
+        "ownerUid": { "type": "string", "immutable": true },
+        "academyId": { "type": "string", "immutable": true },
+        "studentUid": { "type": "string", "immutable": true },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "linkedStudentId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "timestamp", "immutable": true },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "queries": [
+        "whereEqualTo('ownerUid', uid)"
+      ]
+    },
+    {
+      "path": "/academies/{academyId}/students/{studentId}",
+      "description": "Student roster including PII (phone, fee), strictly isolated to Tutor owner and linked Student.",
+      "fields": {
+        "ownerUid": { "type": "string", "immutable": true },
+        "academyId": { "type": "string", "immutable": true },
+        "localStudentId": { "type": "number" },
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "localBatchId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "monthlyFee": { "type": "number" },
+        "active": { "type": "boolean" },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "timestamp", "immutable": true },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "queries": [
+        "whereEqualTo('ownerUid', uid)",
+        "whereEqualTo('linkedUid', uid)"
+      ]
+    },
+    {
+      "path": "/academies/{academyId}/attendance/{attId}",
+      "description": "Per-student attendance records, readable only by Tutor owner and the linked Student.",
+      "fields": {
+        "ownerUid": { "type": "string", "immutable": true },
+        "academyId": { "type": "string", "immutable": true },
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "dateIso": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "status": { "type": "string", "enum": ["PRESENT", "LATE", "ABSENT", "EXCUSED"] },
+        "createdAt": { "type": "timestamp", "immutable": true },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "queries": [
+        "whereEqualTo('ownerUid', uid)",
+        "whereEqualTo('studentUid', uid)"
+      ]
+    },
+    {
+      "path": "/academies/{academyId}/submissions/{submissionId}",
+      "description": "Homework answer submissions with compressed answer photos and Tutor check/clear support.",
+      "fields": {
+        "ownerUid": { "type": "string", "immutable": true },
+        "academyId": { "type": "string", "immutable": true },
+        "sessionLogId": { "type": "string", "minLength": 1, "maxLength": 80, "immutable": true },
+        "studentUid": { "type": "string", "immutable": true },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "answerText": { "type": "string", "maxLength": 2000 },
+        "answerImageBase64": { "type": "string", "maxLength": 250000 },
+        "imageOriginalKb": { "type": "number" },
+        "imageCompressedKb": { "type": "number" },
+        "checked": { "type": "boolean" },
+        "tutorRemark": { "type": "string", "maxLength": 300 },
+        "imageCleared": { "type": "boolean" },
+        "submittedAt": { "type": "timestamp" },
+        "checkedAt": { "type": "timestamp", "nullable": true },
+        "createdAt": { "type": "timestamp", "immutable": true },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "queries": [
+        "whereEqualTo('ownerUid', uid)",
+        "whereEqualTo('studentUid', uid)"
+      ]
+    },
+    {
+      "path": "/academies/{academyId}/fees/{feeId}",
+      "description": "Monthly fee ledger isolated to Tutor owner and linked Student.",
+      "fields": {
+        "ownerUid": { "type": "string", "immutable": true },
+        "academyId": { "type": "string", "immutable": true },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["PAID", "PENDING", "OVERDUE"] },
+        "paidDateIso": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "timestamp", "immutable": true },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "queries": [
+        "whereEqualTo('ownerUid', uid)",
+        "whereEqualTo('studentUid', uid)"
+      ]
+    }
+  ]
+}

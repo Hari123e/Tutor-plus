@@ -1,0 +1,6 @@
+{
+  "name": "Bindu's Academy",
+  "description": "Offline-first online tuition, attendance, fee tracking, and live class link management app for tutors and students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

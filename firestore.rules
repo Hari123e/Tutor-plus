@@ -1,0 +1,471 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function academyDoc(academyId) {
+      return get(/databases/$(database)/documents/academies/$(academyId));
+    }
+
+    function isAcademyOwner(academyId) {
+      return academyDoc(academyId).data.ownerUid == request.auth.uid;
+    }
+
+    function isAcademyMember(academyId) {
+      return request.auth.uid in academyDoc(academyId).data.memberUids;
+    }
+
+    function isValidStringList(listVal, maxLen) {
+      return listVal is list &&
+             listVal.size() <= maxLen &&
+             (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isSelfJoiningList(oldList, newList) {
+      return newList.hasAll(oldList) &&
+             newList.size() == oldList.size() + 1 &&
+             request.auth.uid in newList &&
+             !(request.auth.uid in oldList) &&
+             newList.size() <= 100;
+    }
+
+    function isSelfLeavingList(oldList, newList) {
+      return oldList.hasAll(newList) &&
+             newList.size() == oldList.size() - 1 &&
+             !(request.auth.uid in newList) &&
+             (request.auth.uid in oldList);
+    }
+
+    function isValidAcademy(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.academyName is string && data.academyName.size() >= 1 && data.academyName.size() <= 80 &&
+             data.tutorName is string && data.tutorName.size() >= 1 && data.tutorName.size() <= 80 &&
+             isValidStringList(data.memberUids, 100) &&
+             isValidStringList(data.batchIds, 50) &&
+             isValidStringList(data.sessionLogIds, 250) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBatch(data, academyId) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.academyId is string && data.academyId == academyId &&
+             data.localBatchId is int && data.localBatchId >= 0 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+             data.daysCsv is string && data.daysCsv.size() >= 1 && data.daysCsv.size() <= 40 &&
+             data.timeSlot is string && data.timeSlot.size() >= 1 && data.timeSlot.size() <= 60 &&
+             data.meetingLink is string && data.meetingLink.size() <= 300 &&
+             data.defaultMonthlyFee is number && data.defaultMonthlyFee >= 0 && data.defaultMonthlyFee <= 1000000 &&
+             data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 20 &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSessionLog(data, academyId) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.academyId is string && data.academyId == academyId &&
+             data.batchId is string && data.batchId.size() >= 1 && data.batchId.size() <= 64 &&
+             data.localBatchId is int && data.localBatchId >= 0 &&
+             data.dateIso is string && data.dateIso.size() == 10 &&
+             data.topicTaught is string && data.topicTaught.size() <= 500 &&
+             data.homeworkAssigned is string && data.homeworkAssigned.size() <= 1000 &&
+             data.homeworkStatus is string && data.homeworkStatus in ['ASSIGNED', 'IN_REVIEW', 'COMPLETED', 'NONE'] &&
+             data.cancelled is bool &&
+             data.cancellationNote is string && data.cancellationNote.size() <= 300 &&
+             data.homeworkImageBase64 is string && data.homeworkImageBase64.size() <= 250000 &&
+             data.homeworkImageOriginalKb is int && data.homeworkImageOriginalKb >= 0 && data.homeworkImageOriginalKb <= 100000 &&
+             data.homeworkImageCompressedKb is int && data.homeworkImageCompressedKb >= 0 && data.homeworkImageCompressedKb <= 1000 &&
+             data.homeworkImageCleared is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEnrollment(data, academyId, studentUid) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.academyId is string && data.academyId == academyId &&
+             data.studentUid is string && data.studentUid == studentUid &&
+             data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80 &&
+             data.batchId is string && data.batchId.size() <= 64 &&
+             data.linkedStudentId is string && data.linkedStudentId.size() <= 64 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStudent(data, academyId) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.academyId is string && data.academyId == academyId &&
+             data.localStudentId is int && data.localStudentId >= 0 &&
+             data.batchId is string && data.batchId.size() >= 1 && data.batchId.size() <= 64 &&
+             data.localBatchId is int && data.localBatchId >= 0 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.phone is string && data.phone.size() <= 30 &&
+             data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 1000000 &&
+             data.active is bool &&
+             data.linkedUid is string && data.linkedUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAttendance(data, academyId) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.academyId is string && data.academyId == academyId &&
+             data.batchId is string && data.batchId.size() >= 1 && data.batchId.size() <= 64 &&
+             data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 64 &&
+             data.studentUid is string && data.studentUid.size() <= 128 &&
+             data.dateIso is string && data.dateIso.size() == 10 &&
+             data.status is string && data.status in ['PRESENT', 'LATE', 'ABSENT', 'EXCUSED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSubmission(data, academyId) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.academyId is string && data.academyId == academyId &&
+             data.sessionLogId is string && data.sessionLogId.size() >= 1 && data.sessionLogId.size() <= 80 &&
+             data.studentUid is string && data.studentUid.size() >= 1 && data.studentUid.size() <= 128 &&
+             data.studentId is string && data.studentId.size() <= 64 &&
+             data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80 &&
+             data.answerText is string && data.answerText.size() <= 2000 &&
+             data.answerImageBase64 is string && data.answerImageBase64.size() <= 250000 &&
+             data.imageOriginalKb is int && data.imageOriginalKb >= 0 && data.imageOriginalKb <= 100000 &&
+             data.imageCompressedKb is int && data.imageCompressedKb >= 0 && data.imageCompressedKb <= 1000 &&
+             data.checked is bool &&
+             data.tutorRemark is string && data.tutorRemark.size() <= 300 &&
+             data.imageCleared is bool &&
+             data.submittedAt is timestamp && data.submittedAt <= request.time &&
+             (!('checkedAt' in data) || data.checkedAt == null || (data.checkedAt is timestamp && data.checkedAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFee(data, academyId) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.academyId is string && data.academyId == academyId &&
+             data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 64 &&
+             data.studentUid is string && data.studentUid.size() <= 128 &&
+             data.monthKey is string && data.monthKey.size() == 7 &&
+             data.amount is number && data.amount >= 0 && data.amount <= 1000000 &&
+             data.status is string && data.status in ['PAID', 'PENDING', 'OVERDUE'] &&
+             data.paidDateIso is string && data.paidDateIso.size() <= 10 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /academies/{academyId} {
+      allow get: if isSignedIn() && isValidId(academyId);
+      allow list: if isSignedIn() &&
+                     (resource.data.ownerUid == request.auth.uid ||
+                      request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(academyId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().memberUids.size() == 0 &&
+                       incoming().keys().hasAll(['ownerUid', 'academyName', 'tutorName', 'memberUids', 'batchIds', 'sessionLogIds', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'academyName', 'tutorName', 'memberUids', 'batchIds', 'sessionLogIds', 'createdAt', 'updatedAt']) &&
+                       isValidAcademy(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(academyId) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidAcademy(incoming()) &&
+                       (
+                         (
+                           existing().ownerUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['academyName', 'tutorName', 'memberUids', 'batchIds', 'sessionLogIds', 'updatedAt'])
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+                           (isSelfJoiningList(existing().memberUids, incoming().memberUids) ||
+                            isSelfLeavingList(existing().memberUids, incoming().memberUids))
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(academyId) &&
+                       existing().ownerUid == request.auth.uid;
+
+      match /batches/{batchId} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(batchId) &&
+                      (resource.data.ownerUid == request.auth.uid || isAcademyMember(academyId));
+        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(batchId) &&
+                         isAcademyOwner(academyId) &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'localBatchId', 'name', 'subject', 'daysCsv', 'timeSlot', 'meetingLink', 'defaultMonthlyFee', 'colorIndex', 'active', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'localBatchId', 'name', 'subject', 'daysCsv', 'timeSlot', 'meetingLink', 'defaultMonthlyFee', 'colorIndex', 'active', 'createdAt', 'updatedAt']) &&
+                         isValidBatch(incoming(), academyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(batchId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localBatchId', 'name', 'subject', 'daysCsv', 'timeSlot', 'meetingLink', 'defaultMonthlyFee', 'colorIndex', 'active', 'updatedAt']) &&
+                         isValidBatch(incoming(), academyId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(batchId) &&
+                         existing().ownerUid == request.auth.uid;
+      }
+
+      match /session_logs/{logId} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(logId) &&
+                      (resource.data.ownerUid == request.auth.uid || isAcademyMember(academyId));
+        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(logId) &&
+                         isAcademyOwner(academyId) &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'batchId', 'localBatchId', 'dateIso', 'topicTaught', 'homeworkAssigned', 'homeworkStatus', 'cancelled', 'cancellationNote', 'homeworkImageBase64', 'homeworkImageOriginalKb', 'homeworkImageCompressedKb', 'homeworkImageCleared', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'batchId', 'localBatchId', 'dateIso', 'topicTaught', 'homeworkAssigned', 'homeworkStatus', 'cancelled', 'cancellationNote', 'homeworkImageBase64', 'homeworkImageOriginalKb', 'homeworkImageCompressedKb', 'homeworkImageCleared', 'createdAt', 'updatedAt']) &&
+                         isValidSessionLog(incoming(), academyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(logId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['batchId', 'localBatchId', 'dateIso', 'topicTaught', 'homeworkAssigned', 'homeworkStatus', 'cancelled', 'cancellationNote', 'homeworkImageBase64', 'homeworkImageOriginalKb', 'homeworkImageCompressedKb', 'homeworkImageCleared', 'updatedAt']) &&
+                         isValidSessionLog(incoming(), academyId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(logId) &&
+                         existing().ownerUid == request.auth.uid;
+      }
+
+      match /enrollments/{studentUid} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(studentUid) &&
+                      (request.auth.uid == studentUid || resource.data.ownerUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(studentUid) &&
+                         request.auth.uid == studentUid &&
+                         isAcademyMember(academyId) &&
+                         incoming().ownerUid == academyDoc(academyId).data.ownerUid &&
+                         incoming().linkedStudentId == '' &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'studentUid', 'studentName', 'batchId', 'linkedStudentId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'studentUid', 'studentName', 'batchId', 'linkedStudentId', 'createdAt', 'updatedAt']) &&
+                         isValidEnrollment(incoming(), academyId, studentUid);
+
+        allow update: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(studentUid) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().studentUid == existing().studentUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidEnrollment(incoming(), academyId, studentUid) &&
+                         (
+                           (
+                             request.auth.uid == studentUid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'batchId', 'updatedAt'])
+                           ) ||
+                           (
+                             existing().ownerUid == request.auth.uid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['linkedStudentId', 'batchId', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(studentUid) &&
+                         (request.auth.uid == studentUid || existing().ownerUid == request.auth.uid);
+      }
+
+      match /students/{studentId} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(studentId) &&
+                      (resource.data.ownerUid == request.auth.uid ||
+                       (resource.data.linkedUid != '' && resource.data.linkedUid == request.auth.uid));
+        allow list: if isSignedIn() &&
+                       (resource.data.ownerUid == request.auth.uid ||
+                        resource.data.linkedUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(studentId) &&
+                         isAcademyOwner(academyId) &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'localStudentId', 'batchId', 'localBatchId', 'name', 'phone', 'monthlyFee', 'active', 'linkedUid', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'localStudentId', 'batchId', 'localBatchId', 'name', 'phone', 'monthlyFee', 'active', 'linkedUid', 'createdAt', 'updatedAt']) &&
+                         isValidStudent(incoming(), academyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(studentId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localStudentId', 'batchId', 'localBatchId', 'name', 'phone', 'monthlyFee', 'active', 'linkedUid', 'updatedAt']) &&
+                         isValidStudent(incoming(), academyId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(studentId) &&
+                         existing().ownerUid == request.auth.uid;
+      }
+
+      match /attendance/{attId} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(attId) &&
+                      (resource.data.ownerUid == request.auth.uid ||
+                       (resource.data.studentUid != '' && resource.data.studentUid == request.auth.uid));
+        allow list: if isSignedIn() &&
+                       (resource.data.ownerUid == request.auth.uid ||
+                        resource.data.studentUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(attId) &&
+                         isAcademyOwner(academyId) &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'batchId', 'studentId', 'studentUid', 'dateIso', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'batchId', 'studentId', 'studentUid', 'dateIso', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidAttendance(incoming(), academyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(attId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['batchId', 'studentId', 'studentUid', 'dateIso', 'status', 'updatedAt']) &&
+                         isValidAttendance(incoming(), academyId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(attId) &&
+                         existing().ownerUid == request.auth.uid;
+      }
+
+      match /submissions/{submissionId} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(submissionId) &&
+                      (resource.data.ownerUid == request.auth.uid ||
+                       resource.data.studentUid == request.auth.uid);
+        allow list: if isSignedIn() &&
+                       (resource.data.ownerUid == request.auth.uid ||
+                        resource.data.studentUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(submissionId) &&
+                         isAcademyMember(academyId) &&
+                         incoming().studentUid == request.auth.uid &&
+                         incoming().ownerUid == academyDoc(academyId).data.ownerUid &&
+                         incoming().checked == false &&
+                         incoming().tutorRemark == '' &&
+                         incoming().imageCleared == false &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'sessionLogId', 'studentUid', 'studentId', 'studentName', 'answerText', 'answerImageBase64', 'imageOriginalKb', 'imageCompressedKb', 'checked', 'tutorRemark', 'imageCleared', 'submittedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'sessionLogId', 'studentUid', 'studentId', 'studentName', 'answerText', 'answerImageBase64', 'imageOriginalKb', 'imageCompressedKb', 'checked', 'tutorRemark', 'imageCleared', 'submittedAt', 'checkedAt', 'createdAt', 'updatedAt']) &&
+                         isValidSubmission(incoming(), academyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(submissionId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().sessionLogId == existing().sessionLogId &&
+                         incoming().studentUid == existing().studentUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidSubmission(incoming(), academyId) &&
+                         (
+                           (
+                             existing().ownerUid == request.auth.uid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['checked', 'tutorRemark', 'answerImageBase64', 'imageCompressedKb', 'imageCleared', 'checkedAt', 'studentId', 'updatedAt']) &&
+                             (!incoming().imageCleared || incoming().answerImageBase64 == '')
+                           ) ||
+                           (
+                             existing().studentUid == request.auth.uid &&
+                             existing().checked == false &&
+                             incoming().checked == false &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentId', 'answerText', 'answerImageBase64', 'imageOriginalKb', 'imageCompressedKb', 'imageCleared', 'submittedAt', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(submissionId) &&
+                         (existing().ownerUid == request.auth.uid || existing().studentUid == request.auth.uid);
+      }
+
+      match /fees/{feeId} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(feeId) &&
+                      (resource.data.ownerUid == request.auth.uid ||
+                       (resource.data.studentUid != '' && resource.data.studentUid == request.auth.uid));
+        allow list: if isSignedIn() &&
+                       (resource.data.ownerUid == request.auth.uid ||
+                        resource.data.studentUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(feeId) &&
+                         isAcademyOwner(academyId) &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'studentId', 'studentUid', 'monthKey', 'amount', 'status', 'paidDateIso', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'studentId', 'studentUid', 'monthKey', 'amount', 'status', 'paidDateIso', 'createdAt', 'updatedAt']) &&
+                         isValidFee(incoming(), academyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(feeId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'studentUid', 'monthKey', 'amount', 'status', 'paidDateIso', 'updatedAt']) &&
+                         isValidFee(incoming(), academyId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(feeId) &&
+                         existing().ownerUid == request.auth.uid;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
