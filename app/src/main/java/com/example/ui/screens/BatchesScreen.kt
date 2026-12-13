@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Class
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -49,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BatchEntity
+import com.example.data.local.BillingMode
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LiveClassActionBar
 import com.example.ui.components.batchAccentColor
@@ -70,6 +72,7 @@ fun BatchesScreen(
     onCopyMeetingLink: (BatchEntity) -> Unit,
     onShareWhatsApp: (BatchEntity) -> Unit,
     onEditMeetingLink: (BatchEntity) -> Unit,
+    onNotifyBatch: (BatchEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTutorColors.current
@@ -162,8 +165,13 @@ fun BatchesScreen(
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
+                                    val feeLabel = if (BillingMode.fromString(batch.billingMode) == BillingMode.PER_CLASS) {
+                                        "₹${ExportFormatter.formatCurrency(batch.perClassRate)}/class"
+                                    } else {
+                                        "₹${ExportFormatter.formatCurrency(batch.defaultMonthlyFee)}/mo"
+                                    }
                                     Text(
-                                        text = "${batch.subject} • $studentCount students • Fee ${ExportFormatter.formatCurrency(batch.defaultMonthlyFee)}/mo",
+                                        text = "${batch.subject} • $studentCount students • $feeLabel",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -250,6 +258,19 @@ fun BatchesScreen(
                                 Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Add Student", maxLines = 1)
+                            }
+                            IconButton(
+                                onClick = { onNotifyBatch(batch) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .border(1.dp, ext.cardBorder, RoundedCornerShape(12.dp))
+                                    .testTag("notify_batch_${batch.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Campaign,
+                                    contentDescription = "Send alert to batch",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                     }

@@ -13,12 +13,15 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.AttendanceEntity
 import com.example.data.local.AttendanceStatus
 import com.example.data.local.BatchEntity
+import com.example.data.local.BillingMode
 import com.example.data.local.FeeRecordEntity
 import com.example.data.local.FeeStatus
 import com.example.data.local.HomeworkStatus
 import com.example.data.local.HomeworkSubmissionEntity
+import com.example.data.local.PhotoListCodec
 import com.example.data.local.SessionLogEntity
 import com.example.data.local.StudentEntity
+import com.example.data.local.SubmissionReviewStatus
 import com.example.util.CalendarDate
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.flow.Flow
@@ -174,12 +177,22 @@ class TuitionRepository(private val db: AppDatabase) {
         isCancelled: Boolean = false,
         cancellationNote: String = "",
         homeworkImageBase64: String = "",
+        homeworkImages: List<String> = emptyList(),
         homeworkImageOriginalKb: Int = 0,
         homeworkImageCompressedKb: Int = 0,
         homeworkImageCleared: Boolean = false
     ) {
-        val clearOnComplete = homeworkStatus == HomeworkStatus.COMPLETED && homeworkImageBase64.isNotBlank()
-        val finalBase64 = if (clearOnComplete) "" else homeworkImageBase64
+        val mergedImages = if (homeworkImages.isNotEmpty()) {
+            homeworkImages.filter { it.isNotBlank() }.take(4)
+        } else if (homeworkImageBase64.isNotBlank()) {
+            listOf(homeworkImageBase64)
+        } else {
+            emptyList()
+        }
+        val clearOnComplete = homeworkStatus == HomeworkStatus.COMPLETED && mergedImages.isNotEmpty()
+        val finalList = if (clearOnComplete) emptyList() else mergedImages
+        val finalBase64 = finalList.firstOrNull() ?: ""
+        val finalJson = PhotoListCodec.encode(finalList)
         val finalCompressedKb = if (clearOnComplete) 0 else homeworkImageCompressedKb
         val finalCleared = homeworkImageCleared || clearOnComplete
 
@@ -198,7 +211,8 @@ class TuitionRepository(private val db: AppDatabase) {
                 homeworkImageBase64 = finalBase64,
                 homeworkImageOriginalKb = homeworkImageOriginalKb,
                 homeworkImageCompressedKb = finalCompressedKb,
-                homeworkImageCleared = finalCleared
+                homeworkImageCleared = finalCleared,
+                homeworkImagesJson = finalJson
             )
         )
     }
@@ -216,9 +230,17 @@ class TuitionRepository(private val db: AppDatabase) {
         studentId: Long,
         answerText: String,
         answerImageBase64: String,
+        answerImages: List<String> = emptyList(),
         imageOriginalKb: Int,
         imageCompressedKb: Int
     ) {
+        val merged = if (answerImages.isNotEmpty()) {
+            answerImages.filter { it.isNotBlank() }.take(4)
+        } else if (answerImageBase64.isNotBlank()) {
+            listOf(answerImageBase64)
+        } else {
+            emptyList()
+        }
         val existing = homeworkSubmissionDao.getBySessionAndStudent(sessionLogId, studentId)
         homeworkSubmissionDao.upsertSubmission(
             HomeworkSubmissionEntity(
@@ -226,10 +248,12 @@ class TuitionRepository(private val db: AppDatabase) {
                 sessionLogId = sessionLogId,
                 studentId = studentId,
                 answerText = answerText.trim(),
-                answerImageBase64 = answerImageBase64,
+                answerImageBase64 = merged.firstOrNull() ?: "",
+                answerImagesJson = PhotoListCodec.encode(merged),
                 imageOriginalKb = imageOriginalKb,
                 imageCompressedKb = imageCompressedKb,
                 isChecked = false,
+                reviewStatus = SubmissionReviewStatus.SUBMITTED.name,
                 tutorRemark = existing?.tutorRemark ?: "",
                 imageCleared = false,
                 submittedAt = System.currentTimeMillis(),
@@ -241,15 +265,20 @@ class TuitionRepository(private val db: AppDatabase) {
     suspend fun markSubmissionChecked(
         submissionId: Long,
         tutorRemark: String,
-        clearImageNow: Boolean
+        clearImageNow: Boolean,
+        reviewStatus: SubmissionReviewStatus = SubmissionReviewStatus.REVIEWED
     ) {
         val existing = homeworkSubmissionDao.getById(submissionId) ?: return
-        val shouldClear = clearImageNow && existing.answerImageBase64.isNotBlank()
+        val existingImages = existing.allAnswerImages()
+        val shouldClear = clearImageNow && existingImages.isNotEmpty()
+        val isApproved = reviewStatus == SubmissionReviewStatus.REVIEWED
         homeworkSubmissionDao.upsertSubmission(
             existing.copy(
-                isChecked = true,
+                isChecked = isApproved,
+                reviewStatus = reviewStatus.name,
                 tutorRemark = tutorRemark.trim(),
                 answerImageBase64 = if (shouldClear) "" else existing.answerImageBase64,
+                answerImagesJson = if (shouldClear) "[]" else PhotoListCodec.encode(existingImages),
                 imageCompressedKb = if (shouldClear) 0 else existing.imageCompressedKb,
                 imageCleared = existing.imageCleared || shouldClear,
                 checkedAt = System.currentTimeMillis()
@@ -261,12 +290,12 @@ class TuitionRepository(private val db: AppDatabase) {
         var freedKb = 0
         db.withTransaction {
             val checkedSubs = homeworkSubmissionDao.getAllSubmissionsOnce()
-                .filter { it.isChecked && it.answerImageBase64.isNotBlank() }
+                .filter { it.isChecked && it.allAnswerImages().isNotEmpty() }
             freedKb += checkedSubs.sumOf { it.imageCompressedKb }
             val completedLogs = sessionLogDao.getAllLogsOnce()
                 .filter {
                     HomeworkStatus.fromString(it.homeworkStatus) == HomeworkStatus.COMPLETED &&
-                        it.homeworkImageBase64.isNotBlank()
+                        it.allHomeworkImages().isNotEmpty()
                 }
             freedKb += completedLogs.sumOf { it.homeworkImageCompressedKb }
 
@@ -280,7 +309,10 @@ class TuitionRepository(private val db: AppDatabase) {
         studentId: Long,
         monthKey: String,
         amount: Double,
-        status: FeeStatus
+        status: FeeStatus,
+        billingMode: BillingMode = BillingMode.MONTHLY,
+        attendedClasses: Int = 0,
+        ratePerClass: Double = 0.0
     ) {
         val existing = feeDao.getFeeForStudentAndMonth(studentId, monthKey)
         val paidIso = if (status == FeeStatus.PAID) CalendarDate.today().toIso() else null
@@ -292,14 +324,17 @@ class TuitionRepository(private val db: AppDatabase) {
                 amount = amount,
                 status = status.name,
                 paidDateIso = paidIso,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                billingMode = billingMode.name,
+                attendedClasses = attendedClasses,
+                ratePerClass = ratePerClass
             )
         )
     }
 
     suspend fun exportBackupJson(): String {
         val payload = TuitionBackupPayload(
-            schemaVersion = 2,
+            schemaVersion = 3,
             exportedAtIso = CalendarDate.today().toIso(),
             batches = batchDao.getAllBatchesOnce().map {
                 BackupBatch(
@@ -312,7 +347,9 @@ class TuitionRepository(private val db: AppDatabase) {
                     defaultMonthlyFee = it.defaultMonthlyFee,
                     colorIndex = it.colorIndex,
                     isActive = it.isActive,
-                    createdAt = it.createdAt
+                    createdAt = it.createdAt,
+                    billingMode = it.billingMode,
+                    perClassRate = it.perClassRate
                 )
             },
             students = studentDao.getAllStudentsOnce().map {
@@ -323,7 +360,9 @@ class TuitionRepository(private val db: AppDatabase) {
                     phone = it.phone,
                     monthlyFee = it.monthlyFee,
                     isActive = it.isActive,
-                    createdAt = it.createdAt
+                    createdAt = it.createdAt,
+                    billingMode = it.billingMode,
+                    perClassRate = it.perClassRate
                 )
             },
             attendance = attendanceDao.getAllAttendanceOnce().map {
@@ -350,7 +389,8 @@ class TuitionRepository(private val db: AppDatabase) {
                     homeworkImageBase64 = it.homeworkImageBase64,
                     homeworkImageOriginalKb = it.homeworkImageOriginalKb,
                     homeworkImageCompressedKb = it.homeworkImageCompressedKb,
-                    homeworkImageCleared = it.homeworkImageCleared
+                    homeworkImageCleared = it.homeworkImageCleared,
+                    homeworkImagesJson = it.homeworkImagesJson
                 )
             },
             homeworkSubmissions = homeworkSubmissionDao.getAllSubmissionsOnce().map {
@@ -366,7 +406,9 @@ class TuitionRepository(private val db: AppDatabase) {
                     tutorRemark = it.tutorRemark,
                     imageCleared = it.imageCleared,
                     submittedAt = it.submittedAt,
-                    checkedAt = it.checkedAt
+                    checkedAt = it.checkedAt,
+                    answerImagesJson = it.answerImagesJson,
+                    reviewStatus = it.reviewStatus
                 )
             },
             feeRecords = feeDao.getAllFeesOnce().map {
@@ -377,7 +419,10 @@ class TuitionRepository(private val db: AppDatabase) {
                     amount = it.amount,
                     status = it.status,
                     paidDateIso = it.paidDateIso,
-                    updatedAt = it.updatedAt
+                    updatedAt = it.updatedAt,
+                    billingMode = it.billingMode,
+                    attendedClasses = it.attendedClasses,
+                    ratePerClass = it.ratePerClass
                 )
             }
         )
@@ -409,7 +454,9 @@ class TuitionRepository(private val db: AppDatabase) {
                         defaultMonthlyFee = b.defaultMonthlyFee,
                         colorIndex = b.colorIndex,
                         isActive = b.isActive,
-                        createdAt = b.createdAt
+                        createdAt = b.createdAt,
+                        billingMode = b.billingMode,
+                        perClassRate = b.perClassRate
                     )
                 )
                 batchIdMap[b.id] = newId
@@ -426,7 +473,9 @@ class TuitionRepository(private val db: AppDatabase) {
                         phone = s.phone,
                         monthlyFee = s.monthlyFee,
                         isActive = s.isActive,
-                        createdAt = s.createdAt
+                        createdAt = s.createdAt,
+                        billingMode = s.billingMode,
+                        perClassRate = s.perClassRate
                     )
                 )
                 studentIdMap[s.id] = newId
@@ -464,7 +513,8 @@ class TuitionRepository(private val db: AppDatabase) {
                         homeworkImageBase64 = log.homeworkImageBase64,
                         homeworkImageOriginalKb = log.homeworkImageOriginalKb,
                         homeworkImageCompressedKb = log.homeworkImageCompressedKb,
-                        homeworkImageCleared = log.homeworkImageCleared
+                        homeworkImageCleared = log.homeworkImageCleared,
+                        homeworkImagesJson = log.homeworkImagesJson
                     )
                 )
                 logIdMap[log.id] = newLogId
@@ -486,7 +536,9 @@ class TuitionRepository(private val db: AppDatabase) {
                         tutorRemark = sub.tutorRemark,
                         imageCleared = sub.imageCleared,
                         submittedAt = sub.submittedAt,
-                        checkedAt = sub.checkedAt
+                        checkedAt = sub.checkedAt,
+                        answerImagesJson = sub.answerImagesJson,
+                        reviewStatus = sub.reviewStatus
                     )
                 )
             }
@@ -501,7 +553,10 @@ class TuitionRepository(private val db: AppDatabase) {
                         amount = fee.amount,
                         status = fee.status,
                         paidDateIso = fee.paidDateIso,
-                        updatedAt = fee.updatedAt
+                        updatedAt = fee.updatedAt,
+                        billingMode = fee.billingMode,
+                        attendedClasses = fee.attendedClasses,
+                        ratePerClass = fee.ratePerClass
                     )
                 )
             }

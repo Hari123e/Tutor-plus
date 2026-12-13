@@ -27,11 +27,14 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -70,6 +73,8 @@ fun TutorPulseTopBar(
     onModeChange: (AppMode) -> Unit,
     showLockTutor: Boolean = false,
     onLockTutor: () -> Unit = {},
+    unreadNotificationsCount: Int = 0,
+    onNotificationsClick: (() -> Unit)? = null,
     onGoogleSignOut: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -106,6 +111,12 @@ fun TutorPulseTopBar(
                             onModeChange = onModeChange,
                             expandPills = false
                         )
+                        if (onNotificationsClick != null) {
+                            NotificationBellIconButton(
+                                unreadCount = unreadNotificationsCount,
+                                onClick = onNotificationsClick
+                            )
+                        }
                         if (showLockTutor) {
                             LockTutorIconButton(onClick = onLockTutor)
                         }
@@ -129,6 +140,12 @@ fun TutorPulseTopBar(
                             modifier = Modifier.weight(1f)
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (onNotificationsClick != null) {
+                                NotificationBellIconButton(
+                                    unreadCount = unreadNotificationsCount,
+                                    onClick = onNotificationsClick
+                                )
+                            }
                             if (showLockTutor) {
                                 LockTutorIconButton(onClick = onLockTutor)
                             }
@@ -145,6 +162,35 @@ fun TutorPulseTopBar(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NotificationBellIconButton(
+    unreadCount: Int,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("top_bar_notifications_button")
+    ) {
+        BadgedBox(
+            badge = {
+                if (unreadCount > 0) {
+                    Badge {
+                        Text(if (unreadCount > 9) "9+" else unreadCount.toString())
+                    }
+                }
+            }
+        ) {
+            Icon(
+                imageVector = Icons.Default.Notifications,
+                contentDescription = "Notifications inbox",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

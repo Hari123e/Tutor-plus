@@ -10,10 +10,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -24,8 +27,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,6 +43,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -50,9 +56,40 @@ fun ZoomableImageDialog(
     imageBase64: String,
     onDismiss: () -> Unit
 ) {
-    val bitmap = remember(imageBase64) { ImageCompressor.decodeBase64ToBitmap(imageBase64) }
+    ZoomableImageGalleryDialog(
+        title = title,
+        subtitle = subtitle,
+        images = if (imageBase64.isNotBlank()) listOf(imageBase64) else emptyList(),
+        initialIndex = 0,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+fun ZoomableImageGalleryDialog(
+    title: String,
+    subtitle: String,
+    images: List<String>,
+    initialIndex: Int = 0,
+    onDismiss: () -> Unit
+) {
+    val cleanImages = remember(images) { images.filter { it.isNotBlank() } }
+    if (cleanImages.isEmpty()) {
+        onDismiss()
+        return
+    }
+    var currentIndex by remember(cleanImages, initialIndex) {
+        mutableIntStateOf(initialIndex.coerceIn(0, cleanImages.lastIndex))
+    }
+    val currentBase64 = cleanImages[currentIndex]
+    val bitmap = remember(currentBase64) { ImageCompressor.decodeBase64ToBitmap(currentBase64) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(currentIndex) {
+        scale = 1f
+        offset = Offset.Zero
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -68,7 +105,7 @@ fun ZoomableImageDialog(
                     modifier = Modifier
                         .fillMaxSize()
                         .clipToBounds()
-                        .pointerInput(Unit) {
+                        .pointerInput(currentIndex) {
                             detectTapGestures(
                                 onDoubleTap = {
                                     if (scale > 1.2f) {
@@ -80,7 +117,7 @@ fun ZoomableImageDialog(
                                 }
                             )
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(currentIndex) {
                             detectTransformGestures { _, pan, zoom, _ ->
                                 val newScale = (scale * zoom).coerceIn(1f, 4f)
                                 scale = newScale
@@ -129,7 +166,11 @@ fun ZoomableImageDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = title,
+                            text = if (cleanImages.size > 1) {
+                                "$title (${currentIndex + 1}/${cleanImages.size})"
+                            } else {
+                                title
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White
                         )
@@ -162,7 +203,9 @@ fun ZoomableImageDialog(
                         }
                         IconButton(
                             onClick = onDismiss,
-                            modifier = Modifier.minimumInteractiveComponentSize()
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("gallery_close_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -174,19 +217,70 @@ fun ZoomableImageDialog(
                 }
             }
 
-            Surface(
-                color = Color.Black.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(50),
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 28.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Pinch or double-tap to zoom in for fine handwriting",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                )
+                if (cleanImages.size > 1) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            IconButton(
+                                onClick = { if (currentIndex > 0) currentIndex-- },
+                                enabled = currentIndex > 0,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("gallery_prev_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Previous photo",
+                                    tint = if (currentIndex > 0) Color.White else Color.White.copy(alpha = 0.35f)
+                                )
+                            }
+                            Text(
+                                text = "Photo ${currentIndex + 1} of ${cleanImages.size}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White
+                            )
+                            IconButton(
+                                onClick = { if (currentIndex < cleanImages.lastIndex) currentIndex++ },
+                                enabled = currentIndex < cleanImages.lastIndex,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("gallery_next_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Next photo",
+                                    tint = if (currentIndex < cleanImages.lastIndex) Color.White else Color.White.copy(alpha = 0.35f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = "Pinch or double-tap to zoom in for fine handwriting",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
             }
         }
     }

@@ -30,22 +30,24 @@ data class CompressedImageResult(
 object ImageCompressor {
 
     private const val MAX_INITIAL_EDGE = 1280
-    private const val FALLBACK_EDGE = 1024
-    private const val TARGET_MAX_BYTES = 160 * 1024
+    private const val FALLBACK_EDGE = 960
+    private const val DEFAULT_TARGET_MAX_BYTES = 90 * 1024
 
     suspend fun compressFromUri(
         context: Context,
         uri: Uri,
-        enhanceReadability: Boolean = true
+        enhanceReadability: Boolean = true,
+        targetMaxBytes: Int = DEFAULT_TARGET_MAX_BYTES
     ): CompressedImageResult = withContext(Dispatchers.IO) {
         val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: throw IllegalArgumentException("Could not read selected image")
-        compressFromBytes(rawBytes, enhanceReadability)
+        compressFromBytes(rawBytes, enhanceReadability, targetMaxBytes)
     }
 
     fun compressFromBytes(
         rawBytes: ByteArray,
-        enhanceReadability: Boolean = true
+        enhanceReadability: Boolean = true,
+        targetMaxBytes: Int = DEFAULT_TARGET_MAX_BYTES
     ): CompressedImageResult {
         val originalKb = max(1, (rawBytes.size + 1023) / 1024)
 
@@ -83,12 +85,12 @@ object ImageCompressor {
             working = enhanced
         }
 
-        var encoded = encodeBestEffort(working)
-        if (encoded.size > TARGET_MAX_BYTES && max(working.width, working.height) > FALLBACK_EDGE) {
+        var encoded = encodeBestEffort(working, targetMaxBytes)
+        if (encoded.size > targetMaxBytes && max(working.width, working.height) > FALLBACK_EDGE) {
             val smaller = scaleToMaxEdge(working, FALLBACK_EDGE)
             if (smaller !== working) working.recycle()
             working = smaller
-            encoded = encodeBestEffort(working)
+            encoded = encodeBestEffort(working, targetMaxBytes)
         }
 
         val finalWidth = working.width
@@ -144,20 +146,20 @@ object ImageCompressor {
         return out
     }
 
-    private fun encodeBestEffort(bitmap: Bitmap): ByteArray {
+    private fun encodeBestEffort(bitmap: Bitmap, targetMaxBytes: Int): ByteArray {
         val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Bitmap.CompressFormat.WEBP_LOSSY
         } else {
             @Suppress("DEPRECATION")
             Bitmap.CompressFormat.WEBP
         }
-        val qualities = intArrayOf(82, 72, 62, 52, 42)
+        val qualities = intArrayOf(82, 72, 62, 52, 42, 34)
         var best = ByteArray(0)
         for (q in qualities) {
             val baos = ByteArrayOutputStream()
             bitmap.compress(format, q, baos)
             best = baos.toByteArray()
-            if (best.size <= TARGET_MAX_BYTES) {
+            if (best.size <= targetMaxBytes) {
                 return best
             }
         }

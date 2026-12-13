@@ -1,6 +1,8 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,12 +19,16 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.Class
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.Class
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.FactCheck
@@ -56,24 +62,31 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.cloud.AuthResult
+import com.example.data.cloud.CloudPaymentClaim
 import com.example.data.cloud.CloudSessionLog
 import com.example.data.cloud.CloudSubmission
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.cloud.GoogleAuthManager
 import com.example.data.local.BatchEntity
+import com.example.data.local.BillingMode
+import com.example.data.local.FeeStatus
 import com.example.data.local.HomeworkStatus
 import com.example.data.local.HomeworkSubmissionEntity
 import com.example.data.local.SessionLogEntity
 import com.example.data.local.StudentEntity
+import com.example.ui.components.AcademySettingsDialog
 import com.example.ui.components.BatchEditorDialog
 import com.example.ui.components.CloudStudentAnswerDialog
 import com.example.ui.components.EditMeetingLinkDialog
+import com.example.ui.components.NotificationCenterBottomSheet
+import com.example.ui.components.SendReminderDialog
 import com.example.ui.components.SessionLogDialog
 import com.example.ui.components.StudentAnswerDialog
 import com.example.ui.components.StudentEditorDialog
 import com.example.ui.components.StudentHistoryBottomSheet
+import com.example.ui.components.StudentPayFeesBottomSheet
 import com.example.ui.components.TutorPulseTopBar
-import com.example.ui.components.ZoomableImageDialog
+import com.example.ui.components.ZoomableImageGalleryDialog
 import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.BatchesScreen
 import com.example.ui.screens.ChangeTutorCredentialsDialog
@@ -86,7 +99,9 @@ import com.example.ui.screens.TutorAuthScreen
 import com.example.util.CalendarDate
 import com.example.util.ExportFormatter
 import com.example.util.IntentHelper
+import com.example.util.NotificationHelper
 import com.example.viewmodel.AppMode
+import com.example.viewmodel.StudentTab
 import com.example.viewmodel.TuitionViewModel
 import com.example.viewmodel.TutorTab
 import com.google.firebase.auth.FirebaseAuth
@@ -98,7 +113,7 @@ private data class SessionLogTarget(
     val topic: String,
     val homework: String,
     val homeworkStatus: HomeworkStatus,
-    val imageBase64: String = "",
+    val images: List<String> = emptyList(),
     val originalKb: Int = 0,
     val compressedKb: Int = 0,
     val imageCleared: Boolean = false
@@ -118,11 +133,22 @@ private data class CloudAnswerTarget(
 private data class ImagePreviewTarget(
     val title: String,
     val subtitle: String,
-    val base64: String
+    val images: List<String>,
+    val initialIndex: Int = 0
+)
+
+private data class PayFeesTarget(
+    val monthKey: String,
+    val amountDue: Double,
+    val billingMode: BillingMode,
+    val attendedClasses: Int,
+    val ratePerClass: Double,
+    val feeStatus: FeeStatus,
+    val latestClaim: CloudPaymentClaim?
 )
 
 @Composable
-fun TutorPulseApp() {
+fun TutorPulseApp(incomingInviteCode: String? = null) {
     val context = LocalContext.current
     val application = context.applicationContext as Application
     val authManager = remember(application) { GoogleAuthManager(application) }
@@ -198,6 +224,7 @@ fun TutorPulseApp() {
             )
             AuthenticatedTutorPulseWorkspace(
                 viewModel = viewModel,
+                incomingInviteCode = incomingInviteCode,
                 onGoogleSignOut = {
                     scope.launch {
                         authManager.signOut()
@@ -212,6 +239,7 @@ fun TutorPulseApp() {
 @Composable
 private fun AuthenticatedTutorPulseWorkspace(
     viewModel: TuitionViewModel,
+    incomingInviteCode: String?,
     onGoogleSignOut: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -231,6 +259,54 @@ private fun AuthenticatedTutorPulseWorkspace(
     var cloudAnswerTarget by remember { mutableStateOf<CloudAnswerTarget?>(null) }
     var imagePreviewTarget by remember { mutableStateOf<ImagePreviewTarget?>(null) }
     var showChangeCredentialsDialog by remember { mutableStateOf(false) }
+    var showAcademySettingsDialog by remember { mutableStateOf(false) }
+    var showSendReminderDialog by remember { mutableStateOf(false) }
+    var reminderTargetBatchId by remember { mutableStateOf<Long?>(null) }
+    var showNotificationsSheet by remember { mutableStateOf(false) }
+    var payFeesTarget by remember { mutableStateOf<PayFeesTarget?>(null) }
+
+    // Notifications Permission & Live Local Alerts
+    var hasNotificationPermission by remember {
+        mutableStateOf(NotificationHelper.hasNotificationPermission(context))
+    }
+    val requestNotificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted
+    }
+    val sessionStartMs = remember { System.currentTimeMillis() }
+    val seenNotificationIds = remember { mutableStateOf(emptySet<String>()) }
+
+    LaunchedEffect(incomingInviteCode) {
+        viewModel.handleIncomingInviteCode(incomingInviteCode)
+    }
+
+    LaunchedEffect(
+        uiState.cloudNotifications,
+        uiState.appMode,
+        uiState.academySettings.systemAlertsEnabled
+    ) {
+        val currentIds = uiState.cloudNotifications.map { it.id }.toSet()
+        if (uiState.appMode == AppMode.STUDENT &&
+            uiState.academySettings.systemAlertsEnabled &&
+            hasNotificationPermission
+        ) {
+            uiState.cloudNotifications.forEach { notif ->
+                val createdMs = notif.createdAt?.toDate()?.time ?: Long.MAX_VALUE
+                if (notif.id !in seenNotificationIds.value && createdMs > sessionStartMs) {
+                    NotificationHelper.showNotification(
+                        context = context,
+                        notificationKey = notif.id,
+                        title = notif.title,
+                        body = notif.message
+                    )
+                }
+            }
+        }
+        if (currentIds.isNotEmpty()) {
+            seenNotificationIds.value = seenNotificationIds.value + currentIds
+        }
+    }
 
     // Pending SAF Export Content
     var pendingCsvContent by remember { mutableStateOf("") }
@@ -297,7 +373,11 @@ private fun AuthenticatedTutorPulseWorkspace(
 
     BackHandler(enabled = uiState.appMode == AppMode.STUDENT || uiState.activeTab != TutorTab.DASHBOARD) {
         if (uiState.appMode == AppMode.STUDENT) {
-            viewModel.setAppMode(AppMode.TUTOR)
+            if (uiState.joinedCloudState?.joinedAcademy != null && uiState.studentTab != StudentTab.DASHBOARD) {
+                viewModel.setStudentTab(StudentTab.DASHBOARD)
+            } else {
+                viewModel.setAppMode(AppMode.TUTOR)
+            }
         } else {
             viewModel.setActiveTab(TutorTab.DASHBOARD)
         }
@@ -320,14 +400,17 @@ private fun AuthenticatedTutorPulseWorkspace(
     }
 
     val copyAcademyCodeAction: (String) -> Unit = { code ->
-        IntentHelper.copyToClipboard(context, "Bindu's Academy Code", code)
+        IntentHelper.copyToClipboard(context, "Academy Code", code)
         scope.launch { snackbarHostState.showSnackbar("Academy Code $code copied") }
     }
 
     val shareAcademyCodeAction: (String) -> Unit = { code ->
-        val inviteText = "Join Bindu's Academy in the app!\nOpen Student Portal -> Enter Academy Code: $code"
-        IntentHelper.shareOnWhatsApp(context, inviteText, "Share Academy Code")
+        val inviteText = IntentHelper.buildAcademyInviteMessage(uiState.academySettings.academyName, code)
+        IntentHelper.shareOnWhatsApp(context, inviteText, "Share Academy Invite")
     }
+
+    val showTutorNav = uiState.appMode == AppMode.TUTOR && uiState.isTutorAuthenticated
+    val showStudentNav = uiState.appMode == AppMode.STUDENT && uiState.joinedCloudState?.joinedAcademy != null
 
     BoxWithConstraints(
         modifier = Modifier
@@ -344,31 +427,45 @@ private fun AuthenticatedTutorPulseWorkspace(
                 TutorPulseTopBar(
                     appMode = uiState.appMode,
                     onModeChange = viewModel::setAppMode,
-                    showLockTutor = uiState.appMode == AppMode.TUTOR && uiState.isTutorAuthenticated,
+                    showLockTutor = showTutorNav,
                     onLockTutor = viewModel::lockTutorSession,
+                    unreadNotificationsCount = uiState.unreadNotificationsCount,
+                    onNotificationsClick = {
+                        showNotificationsSheet = true
+                        viewModel.markNotificationsRead()
+                    },
                     onGoogleSignOut = onGoogleSignOut
                 )
             },
             bottomBar = {
-                if (uiState.appMode == AppMode.TUTOR && uiState.isTutorAuthenticated && !useNavRail) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        TutorTab.entries.forEach { tab ->
-                            val selected = uiState.activeTab == tab
-                            val (filledIcon, outlinedIcon) = tabIcons(tab)
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.setActiveTab(tab) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) filledIcon else outlinedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = {
-                                    Text(text = tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                },
-                                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                            )
+                if (!useNavRail) {
+                    if (showTutorNav) {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            TutorTab.entries.forEach { tab ->
+                                val selected = uiState.activeTab == tab
+                                val (filledIcon, outlinedIcon) = tabIcons(tab)
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.setActiveTab(tab) },
+                                    icon = { Icon(if (selected) filledIcon else outlinedIcon, contentDescription = tab.label) },
+                                    label = { Text(text = tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                                )
+                            }
+                        }
+                    } else if (showStudentNav) {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            StudentTab.entries.forEach { tab ->
+                                val selected = uiState.studentTab == tab
+                                val (filledIcon, outlinedIcon) = studentTabIcons(tab)
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.setStudentTab(tab) },
+                                    icon = { Icon(if (selected) filledIcon else outlinedIcon, contentDescription = tab.label) },
+                                    label = { Text(text = tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("student_tab_${tab.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -379,26 +476,40 @@ private fun AuthenticatedTutorPulseWorkspace(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (uiState.appMode == AppMode.TUTOR && uiState.isTutorAuthenticated && useNavRail) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxHeight()
-                    ) {
-                        TutorTab.entries.forEach { tab ->
-                            val selected = uiState.activeTab == tab
-                            val (filledIcon, outlinedIcon) = tabIcons(tab)
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { viewModel.setActiveTab(tab) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) filledIcon else outlinedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label, maxLines = 1) },
-                                modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}")
-                            )
+                if (useNavRail) {
+                    if (showTutorNav) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxHeight()
+                        ) {
+                            TutorTab.entries.forEach { tab ->
+                                val selected = uiState.activeTab == tab
+                                val (filledIcon, outlinedIcon) = tabIcons(tab)
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { viewModel.setActiveTab(tab) },
+                                    icon = { Icon(if (selected) filledIcon else outlinedIcon, contentDescription = tab.label) },
+                                    label = { Text(tab.label, maxLines = 1) },
+                                    modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}")
+                                )
+                            }
+                        }
+                    } else if (showStudentNav) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxHeight()
+                        ) {
+                            StudentTab.entries.forEach { tab ->
+                                val selected = uiState.studentTab == tab
+                                val (filledIcon, outlinedIcon) = studentTabIcons(tab)
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { viewModel.setStudentTab(tab) },
+                                    icon = { Icon(if (selected) filledIcon else outlinedIcon, contentDescription = tab.label) },
+                                    label = { Text(tab.label, maxLines = 1) },
+                                    modifier = Modifier.testTag("student_rail_${tab.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -416,12 +527,27 @@ private fun AuthenticatedTutorPulseWorkspace(
                     if (uiState.appMode == AppMode.STUDENT) {
                         StudentPortalScreen(
                             uiState = uiState,
-                            onJoinCloudAcademy = viewModel::joinCloudAcademy,
+                            onJoinCloudAcademy = { code, name ->
+                                viewModel.joinCloudAcademy(code, name)
+                            },
+                            onSelectStudentTab = viewModel::setStudentTab,
+                            onSelectCloudBatch = viewModel::selectStudentCloudBatch,
                             onLeaveCloudAcademy = viewModel::leaveCloudAcademy,
                             onOpenCloudAnswerDialog = { log, existingSub ->
                                 val bName = uiState.joinedCloudState?.cloudBatches
                                     ?.firstOrNull { it.id == log.batchId }?.name ?: "Class"
                                 cloudAnswerTarget = CloudAnswerTarget(log, bName, existingSub)
+                            },
+                            onOpenPayFees = { mKey, amtDue, bMode, attended, rate, fStatus, claim ->
+                                payFeesTarget = PayFeesTarget(
+                                    monthKey = mKey,
+                                    amountDue = amtDue,
+                                    billingMode = bMode,
+                                    attendedClasses = attended,
+                                    ratePerClass = rate,
+                                    feeStatus = fStatus,
+                                    latestClaim = claim
+                                )
                             },
                             onLoginWithName = viewModel::loginStudentByName,
                             onSelectMatchedStudent = viewModel::selectMatchedStudent,
@@ -431,8 +557,8 @@ private fun AuthenticatedTutorPulseWorkspace(
                             onOpenAnswerDialog = { log, existingSub ->
                                 studentAnswerTarget = StudentAnswerTarget(log, existingSub)
                             },
-                            onPreviewImage = { title, subtitle, base64 ->
-                                imagePreviewTarget = ImagePreviewTarget(title, subtitle, base64)
+                            onPreviewImages = { title, subtitle, images, idx ->
+                                imagePreviewTarget = ImagePreviewTarget(title, subtitle, images, idx)
                             },
                             onSwitchToTutor = { viewModel.setAppMode(AppMode.TUTOR) },
                             modifier = contentModifier
@@ -468,13 +594,16 @@ private fun AuthenticatedTutorPulseWorkspace(
                                     },
                                     onEditMeetingLink = { batch -> linkEditBatch = batch },
                                     onOpenSessionLog = { summary ->
+                                        val imgs = summary.homeworkImages.ifEmpty {
+                                            if (summary.homeworkImageBase64.isNotBlank()) listOf(summary.homeworkImageBase64) else emptyList()
+                                        }
                                         sessionLogTarget = SessionLogTarget(
                                             batch = summary.batch,
                                             date = uiState.selectedDate,
                                             topic = summary.topicTaught,
                                             homework = summary.homeworkAssigned,
                                             homeworkStatus = summary.homeworkStatus,
-                                            imageBase64 = summary.homeworkImageBase64,
+                                            images = imgs,
                                             originalKb = summary.homeworkImageOriginalKb,
                                             compressedKb = summary.homeworkImageCompressedKb,
                                             imageCleared = summary.homeworkImageCleared
@@ -491,6 +620,11 @@ private fun AuthenticatedTutorPulseWorkspace(
                                     onSyncCloudNow = { viewModel.syncWorkspaceToCloud(quiet = false) },
                                     onCopyAcademyCode = copyAcademyCodeAction,
                                     onShareAcademyCode = shareAcademyCodeAction,
+                                    onOpenAcademySettings = { showAcademySettingsDialog = true },
+                                    onOpenSendAlert = {
+                                        reminderTargetBatchId = null
+                                        showSendReminderDialog = true
+                                    },
                                     modifier = contentModifier
                                 )
                             }
@@ -515,7 +649,7 @@ private fun AuthenticatedTutorPulseWorkspace(
                                             topic = topic,
                                             homework = hw,
                                             homeworkStatus = hwStatus,
-                                            imageBase64 = existingLog?.homeworkImageBase64 ?: "",
+                                            images = existingLog?.allHomeworkImages().orEmpty(),
                                             originalKb = existingLog?.homeworkImageOriginalKb ?: 0,
                                             compressedKb = existingLog?.homeworkImageCompressedKb ?: 0,
                                             imageCleared = existingLog?.homeworkImageCleared ?: false
@@ -566,6 +700,10 @@ private fun AuthenticatedTutorPulseWorkspace(
                                         IntentHelper.shareOnWhatsApp(context, msg, "Share Class Link")
                                     },
                                     onEditMeetingLink = { batch -> linkEditBatch = batch },
+                                    onNotifyBatch = { batch ->
+                                        reminderTargetBatchId = batch.id
+                                        showSendReminderDialog = true
+                                    },
                                     modifier = contentModifier
                                 )
                             }
@@ -576,6 +714,11 @@ private fun AuthenticatedTutorPulseWorkspace(
                                     onAddStudentClick = {
                                         editingStudent = null
                                         defaultStudentBatchId = uiState.studentBatchFilterId
+                                        showStudentDialog = true
+                                    },
+                                    onEditStudentClick = { st ->
+                                        editingStudent = st
+                                        defaultStudentBatchId = st.batchId
                                         showStudentDialog = true
                                     },
                                     onCreateBatchClick = {
@@ -598,6 +741,12 @@ private fun AuthenticatedTutorPulseWorkspace(
                                         IntentHelper.shareOnWhatsApp(context, msg, "Send Fee Update")
                                     },
                                     onInspectStudent = viewModel::openStudentHistory,
+                                    onReviewPaymentClaim = { claim, approve ->
+                                        viewModel.approveOrRejectPaymentClaim(claim, approve)
+                                    },
+                                    onPreviewImages = { title, subtitle, images, idx ->
+                                        imagePreviewTarget = ImagePreviewTarget(title, subtitle, images, idx)
+                                    },
                                     modifier = contentModifier
                                 )
                             }
@@ -648,7 +797,7 @@ private fun AuthenticatedTutorPulseWorkspace(
                                             homework = existing?.homeworkAssigned ?: "",
                                             homeworkStatus = existing?.let { HomeworkStatus.fromString(it.homeworkStatus) }
                                                 ?: HomeworkStatus.ASSIGNED,
-                                            imageBase64 = existing?.homeworkImageBase64 ?: "",
+                                            images = existing?.allHomeworkImages().orEmpty(),
                                             originalKb = existing?.homeworkImageOriginalKb ?: 0,
                                             compressedKb = existing?.homeworkImageCompressedKb ?: 0,
                                             imageCleared = existing?.homeworkImageCleared ?: false
@@ -662,9 +811,14 @@ private fun AuthenticatedTutorPulseWorkspace(
                                     onSyncCloudNow = { viewModel.syncWorkspaceToCloud(quiet = false) },
                                     onCopyAcademyCode = copyAcademyCodeAction,
                                     onShareAcademyCode = shareAcademyCodeAction,
+                                    onOpenAcademySettings = { showAcademySettingsDialog = true },
+                                    onOpenSendAlert = {
+                                        reminderTargetBatchId = null
+                                        showSendReminderDialog = true
+                                    },
                                     onClearAllCheckedStorage = viewModel::clearAllCheckedStorage,
-                                    onPreviewImage = { title, subtitle, base64 ->
-                                        imagePreviewTarget = ImagePreviewTarget(title, subtitle, base64)
+                                    onPreviewImages = { title, subtitle, images, idx ->
+                                        imagePreviewTarget = ImagePreviewTarget(title, subtitle, images, idx)
                                     },
                                     onOpenChangeCredentials = { showChangeCredentialsDialog = true },
                                     onLockTutorSession = viewModel::lockTutorSession,
@@ -683,7 +837,7 @@ private fun AuthenticatedTutorPulseWorkspace(
         BatchEditorDialog(
             initialBatch = editingBatch,
             onDismiss = { showBatchDialog = false },
-            onSave = { name, subject, days, timeSlot, link, fee, colorIdx ->
+            onSave = { name, subject, days, timeSlot, link, fee, billingMode, perClassRate, colorIdx ->
                 viewModel.saveBatch(
                     existingId = editingBatch?.id ?: 0L,
                     name = name,
@@ -692,6 +846,8 @@ private fun AuthenticatedTutorPulseWorkspace(
                     timeSlot = timeSlot,
                     meetingLink = link,
                     defaultMonthlyFee = fee,
+                    billingMode = billingMode,
+                    perClassRate = perClassRate,
                     colorIndex = colorIdx
                 )
                 showBatchDialog = false
@@ -703,8 +859,8 @@ private fun AuthenticatedTutorPulseWorkspace(
         EditMeetingLinkDialog(
             batch = batch,
             onDismiss = { linkEditBatch = null },
-            onSave = { newLink ->
-                viewModel.updateMeetingLink(batch.id, newLink)
+            onSave = { newLink, notifyStudents ->
+                viewModel.updateMeetingLink(batch.id, newLink, notifyStudents)
                 linkEditBatch = null
             }
         )
@@ -716,13 +872,15 @@ private fun AuthenticatedTutorPulseWorkspace(
             initialStudent = editingStudent,
             defaultBatchId = defaultStudentBatchId,
             onDismiss = { showStudentDialog = false },
-            onSave = { batchId, name, phone, fee ->
+            onSave = { batchId, name, phone, fee, billingMode, perClassRate ->
                 viewModel.saveStudent(
                     existingId = editingStudent?.id ?: 0L,
                     batchId = batchId,
                     name = name,
                     phone = phone,
-                    monthlyFee = fee
+                    monthlyFee = fee,
+                    billingMode = billingMode,
+                    perClassRate = perClassRate
                 )
                 showStudentDialog = false
             }
@@ -736,25 +894,26 @@ private fun AuthenticatedTutorPulseWorkspace(
             initialTopic = target.topic,
             initialHomework = target.homework,
             initialHomeworkStatus = target.homeworkStatus,
-            initialImageBase64 = target.imageBase64,
+            initialImages = target.images,
             initialOriginalKb = target.originalKb,
             initialCompressedKb = target.compressedKb,
             initialImageCleared = target.imageCleared,
-            onPreviewImage = { title, subtitle, base64 ->
-                imagePreviewTarget = ImagePreviewTarget(title, subtitle, base64)
+            onPreviewImages = { title, subtitle, images, idx ->
+                imagePreviewTarget = ImagePreviewTarget(title, subtitle, images, idx)
             },
             onDismiss = { sessionLogTarget = null },
-            onSave = { topic, hw, status, imgB64, origKb, compKb, cleared ->
+            onSave = { topic, hw, status, images, origKb, compKb, cleared, notifyStudents ->
                 viewModel.saveSessionLog(
                     batchId = target.batch.id,
                     date = target.date,
                     topicTaught = topic,
                     homeworkAssigned = hw,
                     homeworkStatus = status,
-                    homeworkImageBase64 = imgB64,
+                    homeworkImages = images,
                     homeworkImageOriginalKb = origKb,
                     homeworkImageCompressedKb = compKb,
-                    homeworkImageCleared = cleared
+                    homeworkImageCleared = cleared,
+                    notifyStudents = notifyStudents
                 )
                 sessionLogTarget = null
             }
@@ -772,16 +931,16 @@ private fun AuthenticatedTutorPulseWorkspace(
             students = batchStudents,
             initialStudentId = uiState.loggedInStudentId ?: uiState.portalStudentId,
             existingSubmission = target.existingSubmission,
-            onPreviewImage = { title, subtitle, base64 ->
-                imagePreviewTarget = ImagePreviewTarget(title, subtitle, base64)
+            onPreviewImages = { title, subtitle, images, idx ->
+                imagePreviewTarget = ImagePreviewTarget(title, subtitle, images, idx)
             },
             onDismiss = { studentAnswerTarget = null },
-            onSubmit = { studentId, answerText, imgB64, origKb, compKb ->
+            onSubmit = { studentId, answerText, images, origKb, compKb ->
                 viewModel.submitHomeworkAnswer(
                     sessionLogId = target.log.id,
                     studentId = studentId,
                     answerText = answerText,
-                    answerImageBase64 = imgB64,
+                    answerImages = images,
                     imageOriginalKb = origKb,
                     imageCompressedKb = compKb
                 )
@@ -799,15 +958,15 @@ private fun AuthenticatedTutorPulseWorkspace(
             homeworkText = target.log.homeworkAssigned,
             studentName = sName,
             existingSubmission = target.existingSubmission,
-            onPreviewImage = { title, subtitle, base64 ->
-                imagePreviewTarget = ImagePreviewTarget(title, subtitle, base64)
+            onPreviewImages = { title, subtitle, images, idx ->
+                imagePreviewTarget = ImagePreviewTarget(title, subtitle, images, idx)
             },
             onDismiss = { cloudAnswerTarget = null },
-            onSubmit = { answerText, imgB64, origKb, compKb ->
+            onSubmit = { answerText, imagesBase64, origKb, compKb ->
                 viewModel.submitCloudHomeworkAnswer(
                     sessionLogId = target.log.id,
                     answerText = answerText,
-                    answerImageBase64 = imgB64,
+                    answerImages = imagesBase64,
                     imageOriginalKb = origKb,
                     imageCompressedKb = compKb
                 )
@@ -817,10 +976,11 @@ private fun AuthenticatedTutorPulseWorkspace(
     }
 
     imagePreviewTarget?.let { preview ->
-        ZoomableImageDialog(
+        ZoomableImageGalleryDialog(
             title = preview.title,
             subtitle = preview.subtitle,
-            imageBase64 = preview.base64,
+            images = preview.images,
+            initialIndex = preview.initialIndex,
             onDismiss = { imagePreviewTarget = null }
         )
     }
@@ -852,9 +1012,7 @@ private fun AuthenticatedTutorPulseWorkspace(
                 )
                 IntentHelper.shareOnWhatsApp(context, msg, "Send Fee Reminder")
             },
-            onDeleteStudent = {
-                viewModel.deleteStudent(detail.student)
-            }
+            onDeleteStudent = { viewModel.deleteStudent(detail.student) }
         )
     }
 
@@ -868,14 +1026,89 @@ private fun AuthenticatedTutorPulseWorkspace(
             }
         )
     }
+
+    if (showAcademySettingsDialog) {
+        AcademySettingsDialog(
+            initialSettings = uiState.academySettings,
+            onDismiss = { showAcademySettingsDialog = false },
+            onSave = { updated ->
+                viewModel.saveAcademySettings(updated)
+                showAcademySettingsDialog = false
+            }
+        )
+    }
+
+    if (showSendReminderDialog) {
+        SendReminderDialog(
+            batches = uiState.batches.filter { it.isActive },
+            initialBatchId = reminderTargetBatchId,
+            onDismiss = { showSendReminderDialog = false },
+            onSend = { title, message, category, batchId ->
+                viewModel.sendNotification(title, message, category, batchId)
+                showSendReminderDialog = false
+            }
+        )
+    }
+
+    if (showNotificationsSheet) {
+        NotificationCenterBottomSheet(
+            notifications = uiState.cloudNotifications,
+            systemAlertsEnabled = uiState.academySettings.systemAlertsEnabled,
+            hasNotificationPermission = hasNotificationPermission,
+            onToggleSystemAlerts = viewModel::updateSystemAlertsEnabled,
+            onRequestPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    requestNotificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    hasNotificationPermission = true
+                }
+            },
+            onMarkAllRead = viewModel::markNotificationsRead,
+            onDismiss = { showNotificationsSheet = false }
+        )
+    }
+
+    payFeesTarget?.let { target ->
+        val academy = uiState.joinedCloudState?.joinedAcademy
+        StudentPayFeesBottomSheet(
+            academyName = academy?.academyName ?: "Bindu's Academy",
+            upiId = academy?.upiId ?: "",
+            paymentQrBase64 = academy?.paymentQrBase64 ?: "",
+            monthKey = target.monthKey,
+            amountDue = target.amountDue,
+            billingMode = target.billingMode,
+            attendedClasses = target.attendedClasses,
+            ratePerClass = target.ratePerClass,
+            feeStatus = target.feeStatus,
+            latestClaim = target.latestClaim,
+            isBusy = uiState.isCloudBusy,
+            onPreviewQr = { qrBase64 ->
+                imagePreviewTarget = ImagePreviewTarget(
+                    title = "Academy Payment QR",
+                    subtitle = academy?.academyName ?: "Bindu's Academy",
+                    images = listOf(qrBase64),
+                    initialIndex = 0
+                )
+            },
+            onSubmitClaim = { mKey, amt, upiUsed, note, proofB64 ->
+                viewModel.submitStudentPaymentClaim(mKey, amt, upiUsed, note, proofB64)
+            },
+            onDismiss = { payFeesTarget = null }
+        )
+    }
 }
 
-private fun tabIcons(tab: TutorTab): Pair<ImageVector, ImageVector> {
-    return when (tab) {
-        TutorTab.DASHBOARD -> Icons.Filled.Dashboard to Icons.Outlined.Dashboard
-        TutorTab.ATTENDANCE -> Icons.Filled.FactCheck to Icons.Outlined.FactCheck
-        TutorTab.BATCHES -> Icons.Filled.Class to Icons.Outlined.Class
-        TutorTab.STUDENTS -> Icons.Filled.Groups to Icons.Outlined.Groups
-        TutorTab.REPORTS -> Icons.Filled.Assessment to Icons.Outlined.Assessment
-    }
+private fun tabIcons(tab: TutorTab): Pair<ImageVector, ImageVector> = when (tab) {
+    TutorTab.DASHBOARD -> Icons.Filled.Dashboard to Icons.Outlined.Dashboard
+    TutorTab.ATTENDANCE -> Icons.Filled.FactCheck to Icons.Outlined.FactCheck
+    TutorTab.BATCHES -> Icons.Filled.Class to Icons.Outlined.Class
+    TutorTab.STUDENTS -> Icons.Filled.Groups to Icons.Outlined.Groups
+    TutorTab.REPORTS -> Icons.Filled.Assessment to Icons.Outlined.Assessment
+}
+
+private fun studentTabIcons(tab: StudentTab): Pair<ImageVector, ImageVector> = when (tab) {
+    StudentTab.DASHBOARD -> Icons.Filled.Dashboard to Icons.Outlined.Dashboard
+    StudentTab.ATTENDANCE -> Icons.Filled.FactCheck to Icons.Outlined.FactCheck
+    StudentTab.HOMEWORK -> Icons.Filled.Assignment to Icons.Outlined.Assignment
+    StudentTab.FEES -> Icons.Filled.AccountBalanceWallet to Icons.Outlined.AccountBalanceWallet
 }

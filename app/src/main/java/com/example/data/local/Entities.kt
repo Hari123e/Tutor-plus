@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import org.json.JSONArray
 
 enum class AttendanceStatus(val label: String, val shortCode: String) {
     PRESENT("Present", "P"),
@@ -14,6 +15,17 @@ enum class AttendanceStatus(val label: String, val shortCode: String) {
     companion object {
         fun fromString(value: String): AttendanceStatus {
             return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: PRESENT
+        }
+    }
+}
+
+enum class BillingMode(val label: String, val shortLabel: String) {
+    MONTHLY("Monthly Fixed", "Monthly"),
+    PER_CLASS("Per Class Attended", "Per Class");
+
+    companion object {
+        fun fromString(value: String): BillingMode {
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: MONTHLY
         }
     }
 }
@@ -43,6 +55,46 @@ enum class HomeworkStatus(val label: String) {
     }
 }
 
+enum class SubmissionReviewStatus(val label: String) {
+    SUBMITTED("Submitted"),
+    REVIEWED("Reviewed"),
+    NEEDS_REVISION("Needs Revision");
+
+    companion object {
+        fun fromString(value: String, fallbackChecked: Boolean = false): SubmissionReviewStatus {
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+                ?: if (fallbackChecked) REVIEWED else SUBMITTED
+        }
+    }
+}
+
+object PhotoListCodec {
+    fun encode(images: List<String>): String {
+        val clean = images.filter { it.isNotBlank() }.take(4)
+        val arr = JSONArray()
+        clean.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    fun decode(json: String, legacySingle: String = ""): List<String> {
+        val parsed = mutableListOf<String>()
+        if (json.isNotBlank() && json != "[]") {
+            try {
+                val arr = JSONArray(json)
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i, "")
+                    if (item.isNotBlank()) parsed.add(item)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        if (parsed.isEmpty() && legacySingle.isNotBlank()) {
+            parsed.add(legacySingle)
+        }
+        return parsed.take(4)
+    }
+}
+
 @Entity(tableName = "batches")
 data class BatchEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -54,7 +106,9 @@ data class BatchEntity(
     val defaultMonthlyFee: Double = 0.0,
     val colorIndex: Int = 0,
     val isActive: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val billingMode: String = BillingMode.MONTHLY.name,
+    val perClassRate: Double = 200.0
 )
 
 @Entity(
@@ -76,7 +130,9 @@ data class StudentEntity(
     val phone: String = "",
     val monthlyFee: Double = 0.0,
     val isActive: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val billingMode: String = "INHERIT",
+    val perClassRate: Double = 0.0
 )
 
 @Entity(
@@ -140,8 +196,11 @@ data class SessionLogEntity(
     val homeworkImageBase64: String = "",
     val homeworkImageOriginalKb: Int = 0,
     val homeworkImageCompressedKb: Int = 0,
-    val homeworkImageCleared: Boolean = false
-)
+    val homeworkImageCleared: Boolean = false,
+    val homeworkImagesJson: String = "[]"
+) {
+    fun allHomeworkImages(): List<String> = PhotoListCodec.decode(homeworkImagesJson, homeworkImageBase64)
+}
 
 @Entity(
     tableName = "homework_submissions",
@@ -177,8 +236,12 @@ data class HomeworkSubmissionEntity(
     val tutorRemark: String = "",
     val imageCleared: Boolean = false,
     val submittedAt: Long = System.currentTimeMillis(),
-    val checkedAt: Long? = null
-)
+    val checkedAt: Long? = null,
+    val answerImagesJson: String = "[]",
+    val reviewStatus: String = SubmissionReviewStatus.SUBMITTED.name
+) {
+    fun allAnswerImages(): List<String> = PhotoListCodec.decode(answerImagesJson, answerImageBase64)
+}
 
 @Entity(
     tableName = "fee_records",
@@ -203,5 +266,8 @@ data class FeeRecordEntity(
     val amount: Double,
     val status: String,
     val paidDateIso: String? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val billingMode: String = BillingMode.MONTHLY.name,
+    val attendedClasses: Int = 0,
+    val ratePerClass: Double = 0.0
 )

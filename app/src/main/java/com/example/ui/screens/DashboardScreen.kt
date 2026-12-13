@@ -91,6 +91,8 @@ fun DashboardScreen(
     onSyncCloudNow: () -> Unit = {},
     onCopyAcademyCode: (String) -> Unit = {},
     onShareAcademyCode: (String) -> Unit = {},
+    onOpenAcademySettings: () -> Unit = {},
+    onOpenSendAlert: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val today = CalendarDate.today()
@@ -107,7 +109,9 @@ fun DashboardScreen(
                 isBusy = uiState.isCloudBusy,
                 onSyncNow = onSyncCloudNow,
                 onCopyCode = onCopyAcademyCode,
-                onShareCode = onShareAcademyCode
+                onShareCode = onShareAcademyCode,
+                onOpenSettings = onOpenAcademySettings,
+                onOpenSendAlert = onOpenSendAlert
             )
         }
 
@@ -751,7 +755,7 @@ fun DayBatchCard(
                         modifier = Modifier.padding(10.dp)
                     )
                 }
-            } else if (summary.topicTaught.isNotBlank() || summary.homeworkAssigned.isNotBlank()) {
+            } else if (summary.topicTaught.isNotBlank() || summary.homeworkAssigned.isNotBlank() || summary.homeworkImages.isNotEmpty()) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = ext.subtleSurface,
@@ -774,6 +778,13 @@ fun DayBatchCard(
                                 text = "HW (${summary.homeworkStatus.label}): ${summary.homeworkAssigned}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (summary.homeworkImages.isNotEmpty()) {
+                            Text(
+                                text = "${summary.homeworkImages.size} worksheet photo(s) attached",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }

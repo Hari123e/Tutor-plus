@@ -91,10 +91,10 @@ interface SessionLogDao {
     @Delete
     suspend fun deleteLog(log: SessionLogEntity)
 
-    @Query("UPDATE session_logs SET homeworkImageBase64 = '', homeworkImageCompressedKb = 0, homeworkImageCleared = 1 WHERE id = :logId")
+    @Query("UPDATE session_logs SET homeworkImageBase64 = '', homeworkImagesJson = '[]', homeworkImageCompressedKb = 0, homeworkImageCleared = 1 WHERE id = :logId")
     suspend fun clearLogHomeworkImage(logId: Long)
 
-    @Query("UPDATE session_logs SET homeworkImageBase64 = '', homeworkImageCompressedKb = 0, homeworkImageCleared = 1 WHERE homeworkStatus = 'COMPLETED' AND homeworkImageBase64 != ''")
+    @Query("UPDATE session_logs SET homeworkImageBase64 = '', homeworkImagesJson = '[]', homeworkImageCompressedKb = 0, homeworkImageCleared = 1 WHERE homeworkStatus = 'COMPLETED' AND (homeworkImageBase64 != '' OR homeworkImagesJson != '[]')")
     suspend fun clearCompletedHomeworkImages()
 
     @Query("DELETE FROM session_logs")
@@ -118,7 +118,7 @@ interface HomeworkSubmissionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSubmission(submission: HomeworkSubmissionEntity): Long
 
-    @Query("UPDATE homework_submissions SET answerImageBase64 = '', imageCompressedKb = 0, imageCleared = 1 WHERE isChecked = 1 AND answerImageBase64 != ''")
+    @Query("UPDATE homework_submissions SET answerImageBase64 = '', answerImagesJson = '[]', imageCompressedKb = 0, imageCleared = 1 WHERE isChecked = 1 AND (answerImageBase64 != '' OR answerImagesJson != '[]')")
     suspend fun clearCheckedSubmissionImages()
 
     @Query("DELETE FROM homework_submissions")

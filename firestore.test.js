@@ -432,3 +432,228 @@ test("Tutor Check & Clear storage cleanup + PII isolation between students", asy
     strangerDb.collection("academies").doc(ACADEMY_ID).collection("submissions").doc(subDocId).get()
   );
 });
+
+test("Real-time collection list, Academy UPI/Contact settings, Billing modes & Multi-photo review", async () => {
+  await seedAcademyWithStudent();
+  const tutorDb = testEnv.authenticatedContext(TUTOR_UID).firestore(DATABASE_ID);
+  const studentDb = testEnv.authenticatedContext(STUDENT_UID).firestore(DATABASE_ID);
+  const strangerDb = testEnv.authenticatedContext(STRANGER_UID).firestore(DATABASE_ID);
+  const ts = pastTimestamp(2000);
+
+  // Joined student can observe entire batches & session_logs collections; stranger cannot
+  await assertSucceeds(studentDb.collection("academies").doc(ACADEMY_ID).collection("batches").get());
+  await assertSucceeds(studentDb.collection("academies").doc(ACADEMY_ID).collection("session_logs").get());
+  await assertFails(strangerDb.collection("academies").doc(ACADEMY_ID).collection("batches").get());
+  await assertFails(strangerDb.collection("academies").doc(ACADEMY_ID).collection("session_logs").get());
+
+  // Tutor updates Contact + UPI/QR settings on Academy; student cannot hijack UPI
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).update({
+      tutorPhone: "+919810012345",
+      tutorWhatsapp: "+919810012345",
+      tutorEmail: "bindu@academy.in",
+      callingHours: "Mon-Sat 4 PM - 8 PM",
+      upiId: "bindu@okicici",
+      paymentQrBase64: "cXJfaW1hZ2U=",
+      updatedAt: pastTimestamp(1000),
+    })
+  );
+  await assertFails(
+    studentDb.collection("academies").doc(ACADEMY_ID).update({
+      upiId: "hacker@upi",
+      updatedAt: pastTimestamp(500),
+    })
+  );
+
+  // Per-class batch & multi-photo session log
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("batches").doc("batch_2").set({
+      ownerUid: TUTOR_UID,
+      academyId: ACADEMY_ID,
+      localBatchId: 2,
+      name: "Grade 12 Physics",
+      subject: "Physics",
+      daysCsv: "TUE,THU",
+      timeSlot: "6:00 PM - 7:00 PM",
+      meetingLink: "",
+      defaultMonthlyFee: 0,
+      billingMode: "PER_CLASS",
+      perClassRate: 250,
+      colorIndex: 1,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("session_logs").doc("log_multi").set({
+      ownerUid: TUTOR_UID,
+      academyId: ACADEMY_ID,
+      batchId: "batch_2",
+      localBatchId: 2,
+      dateIso: "2026-12-13",
+      topicTaught: "Electrostatics",
+      homeworkAssigned: "Solve Q1-Q10",
+      homeworkStatus: "ASSIGNED",
+      cancelled: false,
+      cancellationNote: "",
+      homeworkImageBase64: "cGFnZTE=",
+      homeworkImagesBase64: ["cGFnZTE=", "cGFnZTI="],
+      homeworkImageOriginalKb: 800,
+      homeworkImageCompressedKb: 95,
+      homeworkImageCleared: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Student submits multi-photo answer; Tutor marks NEEDS_REVISION then REVIEWED
+  const subDocId = `log_multi_${STUDENT_UID}`;
+  await assertSucceeds(
+    studentDb.collection("academies").doc(ACADEMY_ID).collection("submissions").doc(subDocId).set({
+      ownerUid: TUTOR_UID,
+      academyId: ACADEMY_ID,
+      sessionLogId: "log_multi",
+      studentUid: STUDENT_UID,
+      studentId: "student_1",
+      studentName: "Aarav Sharma",
+      answerText: "2 pages attached",
+      answerImageBase64: "YW5zMQ==",
+      answerImagesBase64: ["YW5zMQ==", "YW5zMg=="],
+      imageOriginalKb: 600,
+      imageCompressedKb: 75,
+      checked: false,
+      reviewStatus: "SUBMITTED",
+      tutorRemark: "",
+      imageCleared: false,
+      submittedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("submissions").doc(subDocId).update({
+      checked: false,
+      reviewStatus: "NEEDS_REVISION",
+      tutorRemark: "Recheck Q4 calculation",
+      updatedAt: pastTimestamp(800),
+    })
+  );
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("submissions").doc(subDocId).update({
+      checked: true,
+      reviewStatus: "REVIEWED",
+      tutorRemark: "Great fix!",
+      answerImageBase64: "",
+      answerImagesBase64: [],
+      imageCompressedKb: 0,
+      imageCleared: true,
+      checkedAt: pastTimestamp(500),
+      updatedAt: pastTimestamp(500),
+    })
+  );
+});
+
+test("Payment Claims & Targeted/Broadcast Notifications isolation", async () => {
+  await seedAcademyWithStudent();
+  const tutorDb = testEnv.authenticatedContext(TUTOR_UID).firestore(DATABASE_ID);
+  const studentDb = testEnv.authenticatedContext(STUDENT_UID).firestore(DATABASE_ID);
+  const otherDb = testEnv.authenticatedContext(OTHER_STUDENT_UID).firestore(DATABASE_ID);
+  const ts = pastTimestamp(2000);
+
+  // Add OTHER_STUDENT_UID as an academy member for isolation checks
+  await assertSucceeds(
+    otherDb.collection("academies").doc(ACADEMY_ID).update({
+      memberUids: [STUDENT_UID, OTHER_STUDENT_UID],
+      updatedAt: ts,
+    })
+  );
+
+  // Student creates payment claim
+  const claimId = `2026-12_${STUDENT_UID}`;
+  await assertSucceeds(
+    studentDb.collection("academies").doc(ACADEMY_ID).collection("payment_claims").doc(claimId).set({
+      ownerUid: TUTOR_UID,
+      academyId: ACADEMY_ID,
+      studentUid: STUDENT_UID,
+      studentId: "student_1",
+      studentName: "Aarav Sharma",
+      monthKey: "2026-12",
+      amount: 1500,
+      upiIdUsed: "bindu@okicici",
+      transactionNote: "GPay UTR 88421",
+      proofImageBase64: "cHJvb2Y=",
+      status: "PENDING",
+      tutorNote: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Student cannot self-approve claim, and OTHER_STUDENT_UID cannot read it
+  await assertFails(
+    studentDb.collection("academies").doc(ACADEMY_ID).collection("payment_claims").doc(claimId).update({
+      status: "APPROVED",
+      updatedAt: pastTimestamp(500),
+    })
+  );
+  await assertFails(
+    otherDb.collection("academies").doc(ACADEMY_ID).collection("payment_claims").doc(claimId).get()
+  );
+
+  // Tutor approves and clears screenshot
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("payment_claims").doc(claimId).update({
+      status: "APPROVED",
+      tutorNote: "Verified",
+      proofImageBase64: "",
+      updatedAt: pastTimestamp(400),
+    })
+  );
+
+  // Notifications: broadcast ("") and private (STUDENT_UID)
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("notifications").doc("n_broadcast").set({
+      ownerUid: TUTOR_UID,
+      academyId: ACADEMY_ID,
+      title: "Live Class Starting",
+      message: "Join Class 10 Maths now",
+      category: "LIVE_CLASS",
+      batchId: "b_1",
+      targetStudentUid: "",
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("notifications").doc("n_private").set({
+      ownerUid: TUTOR_UID,
+      academyId: ACADEMY_ID,
+      title: "Private Fee Reminder",
+      message: "Your Dec fee is overdue",
+      category: "FEE",
+      batchId: "",
+      targetStudentUid: STUDENT_UID,
+      createdAt: ts,
+    })
+  );
+
+  // Student reads inbox via `in ['', uid]` query
+  await assertSucceeds(
+    studentDb
+      .collection("academies")
+      .doc(ACADEMY_ID)
+      .collection("notifications")
+      .where("targetStudentUid", "in", ["", STUDENT_UID])
+      .get()
+  );
+
+  // Other student can read broadcast but NOT private notification
+  await assertSucceeds(
+    otherDb.collection("academies").doc(ACADEMY_ID).collection("notifications").doc("n_broadcast").get()
+  );
+  await assertFails(
+    otherDb.collection("academies").doc(ACADEMY_ID).collection("notifications").doc("n_private").get()
+  );
+});

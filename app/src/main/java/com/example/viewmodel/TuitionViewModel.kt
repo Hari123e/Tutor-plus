@@ -5,10 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.auth.TutorAcademySettings
+import com.example.data.auth.TutorAcademySettingsStore
 import com.example.data.auth.TutorAuthStore
 import com.example.data.backup.RestoreSummary
 import com.example.data.cloud.CloudClassroomState
 import com.example.data.cloud.CloudEnrollment
+import com.example.data.cloud.CloudNotification
+import com.example.data.cloud.CloudPaymentClaim
 import com.example.data.cloud.CloudSubmission
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.cloud.friendlyFirestoreMessage
@@ -16,12 +20,15 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.AttendanceEntity
 import com.example.data.local.AttendanceStatus
 import com.example.data.local.BatchEntity
+import com.example.data.local.BillingMode
 import com.example.data.local.FeeRecordEntity
 import com.example.data.local.FeeStatus
 import com.example.data.local.HomeworkStatus
 import com.example.data.local.HomeworkSubmissionEntity
+import com.example.data.local.PhotoListCodec
 import com.example.data.local.SessionLogEntity
 import com.example.data.local.StudentEntity
+import com.example.data.local.SubmissionReviewStatus
 import com.example.data.repository.TuitionRepository
 import com.example.util.CalendarDate
 import com.example.util.DayOfWeekHelper
@@ -54,6 +61,13 @@ enum class TutorTab(val label: String) {
     REPORTS("Reports")
 }
 
+enum class StudentTab(val label: String) {
+    DASHBOARD("Dashboard"),
+    ATTENDANCE("Attendance"),
+    HOMEWORK("Homework"),
+    FEES("Fees")
+}
+
 enum class CalendarDayIndicator {
     NONE,
     FULL_ATTENDANCE,    // Green
@@ -82,6 +96,7 @@ data class DayBatchSummary(
     val homeworkAssigned: String,
     val homeworkStatus: HomeworkStatus,
     val homeworkImageBase64: String = "",
+    val homeworkImages: List<String> = emptyList(),
     val homeworkImageOriginalKb: Int = 0,
     val homeworkImageCompressedKb: Int = 0,
     val homeworkImageCleared: Boolean = false
@@ -96,7 +111,10 @@ data class StudentFeeItem(
     val feeAmount: Double,
     val paidDateIso: String?,
     val overallAttendancePct: Int,
-    val totalMarkedClasses: Int
+    val totalMarkedClasses: Int,
+    val effectiveBillingMode: BillingMode = BillingMode.MONTHLY,
+    val attendedClassesInMonth: Int = 0,
+    val ratePerClass: Double = 0.0
 )
 
 data class StudentHistoryDetail(
@@ -111,12 +129,16 @@ data class StudentHistoryDetail(
     val excusedCount: Int,
     val overallPercentage: Int,
     val currentFeeStatus: FeeStatus,
-    val currentFeeAmount: Double
+    val currentFeeAmount: Double,
+    val effectiveBillingMode: BillingMode = BillingMode.MONTHLY,
+    val attendedClassesInMonth: Int = 0,
+    val ratePerClass: Double = 0.0
 )
 
 data class TuitionUiState(
     val appMode: AppMode = AppMode.TUTOR,
     val activeTab: TutorTab = TutorTab.DASHBOARD,
+    val studentTab: StudentTab = StudentTab.DASHBOARD,
     val batches: List<BatchEntity> = emptyList(),
     val students: List<StudentEntity> = emptyList(),
     val attendanceRecords: List<AttendanceEntity> = emptyList(),
@@ -170,11 +192,19 @@ data class TuitionUiState(
     val isTutorAuthenticated: Boolean = false,
     val tutorAuthError: String? = null,
 
+    // Academy Profile, Contact & Payment Settings
+    val academySettings: TutorAcademySettings = TutorAcademySettings(),
+    val prefilledInviteCode: String = "",
+
     // Cloud Sync (Firebase Firestore across Tutor & Student phones)
     val cloudAcademyCode: String? = null,
     val cloudMemberCount: Int = 0,
     val cloudSubmissions: List<CloudSubmission> = emptyList(),
     val cloudEnrollments: List<CloudEnrollment> = emptyList(),
+    val cloudPaymentClaims: List<CloudPaymentClaim> = emptyList(),
+    val cloudNotifications: List<CloudNotification> = emptyList(),
+    val pendingPaymentClaimsCount: Int = 0,
+    val unreadNotificationsCount: Int = 0,
     val joinedCloudState: CloudClassroomState? = null,
     val cloudStudentName: String = "",
     val cloudJoinError: String? = null,
@@ -184,6 +214,7 @@ data class TuitionUiState(
 private data class NavFilterParams(
     val appMode: AppMode,
     val activeTab: TutorTab,
+    val studentTab: StudentTab,
     val calendarMonth: YearMonthKey,
     val selectedDate: CalendarDate,
     val attendanceBatchId: Long?,
@@ -202,8 +233,18 @@ private data class NavFilterParams(
     val configuredTutorId: String?,
     val isTutorAuthenticated: Boolean,
     val tutorAuthError: String?,
+    val academySettings: TutorAcademySettings,
+    val prefilledInviteCode: String,
+    val lastReadNotifMs: Long,
     val cloudJoinError: String?,
     val isCloudBusy: Boolean
+)
+
+private data class ResolvedFeeCalculation(
+    val effectiveMode: BillingMode,
+    val attendedClassesInMonth: Int,
+    val ratePerClass: Double,
+    val computedAmount: Double
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -215,6 +256,7 @@ class TuitionViewModel(
     private val db = AppDatabase.getInstance(application)
     private val repository = TuitionRepository(db)
     private val authStore = TutorAuthStore(application)
+    private val settingsStore = TutorAcademySettingsStore(application)
 
     private val joinedAcademyIdFlow = MutableStateFlow(cloudRepo.getSavedJoinedAcademyId(userUid))
 
@@ -222,6 +264,7 @@ class TuitionViewModel(
         NavFilterParams(
             appMode = if (cloudRepo.getSavedJoinedAcademyId(userUid) != null) AppMode.STUDENT else AppMode.TUTOR,
             activeTab = TutorTab.DASHBOARD,
+            studentTab = StudentTab.DASHBOARD,
             calendarMonth = YearMonthKey.current(),
             selectedDate = CalendarDate.today(),
             attendanceBatchId = null,
@@ -240,20 +283,27 @@ class TuitionViewModel(
             configuredTutorId = authStore.getConfiguredTutorId(),
             isTutorAuthenticated = false,
             tutorAuthError = null,
+            academySettings = settingsStore.load(),
+            prefilledInviteCode = "",
+            lastReadNotifMs = cloudRepo.getLastReadNotificationMs(userUid),
             cloudJoinError = null,
             isCloudBusy = false
         )
     )
 
-    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     private val ownedAcademyFlow = cloudRepo.observeOwnedAcademy(userUid)
 
-    private val tutorCloudStateFlow = ownedAcademyFlow.flatMapLatest { academy ->
+    private val tutorCloudStateFlow: StateFlow<CloudClassroomState> = ownedAcademyFlow.flatMapLatest { academy ->
         if (academy == null) flowOf(CloudClassroomState())
         else cloudRepo.observeTutorWorkspace(userUid, academy.id)
-    }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = CloudClassroomState()
+    )
 
     private val studentCloudStateFlow = joinedAcademyIdFlow.flatMapLatest { academyId ->
         if (academyId.isNullOrBlank()) flowOf<CloudClassroomState?>(null)
@@ -290,31 +340,45 @@ class TuitionViewModel(
         initialValue = TuitionUiState()
     )
 
-    private val autoLinkedUids = mutableSetOf<String>()
+    private val linkedSyncInFlight = mutableSetOf<String>()
 
     init {
         // Automatically link joined cloud student accounts matching Tutor's enrolled student names
+        // and backfill any unlinked attendance/fee records for linked students.
         viewModelScope.launch {
             combine(tutorCloudStateFlow, dbSnapshot) { cloud, snap -> cloud to snap }
                 .collect { (cloud, snap) ->
                     val academy = cloud.ownedAcademy ?: return@collect
                     for (enrollment in cloud.cloudEnrollments) {
-                        if (enrollment.linkedStudentId.isBlank() &&
-                            enrollment.studentUid.isNotBlank() &&
-                            enrollment.studentUid !in autoLinkedUids
-                        ) {
-                            val match = snap.students.firstOrNull { st ->
-                                st.isActive && st.name.trim().equals(enrollment.studentName.trim(), ignoreCase = true)
+                        if (enrollment.studentUid.isBlank()) continue
+                        val alreadyLinkedStudentDoc = cloud.cloudStudents.firstOrNull {
+                            it.linkedUid == enrollment.studentUid
+                        }
+                        if (enrollment.linkedStudentId.isBlank() || alreadyLinkedStudentDoc == null) {
+                            val normalizedEnrollName = normalizeName(enrollment.studentName)
+                            val candidates = snap.students.filter {
+                                it.isActive && normalizeName(it.name) == normalizedEnrollName
                             }
-                            if (match != null) {
-                                autoLinkedUids.add(enrollment.studentUid)
-                                cloudRepo.linkEnrollmentToStudent(
-                                    academyId = academy.id,
-                                    studentUid = enrollment.studentUid,
-                                    localStudentId = match.id,
-                                    attendanceForStudent = snap.attendance.filter { it.studentId == match.id },
-                                    feesForStudent = snap.fees.filter { it.studentId == match.id }
-                                )
+                            val match = if (candidates.size <= 1) {
+                                candidates.firstOrNull()
+                            } else {
+                                val enrollBatchLocalId = enrollment.batchId.removePrefix("b_").toLongOrNull()
+                                candidates.firstOrNull { it.batchId == enrollBatchLocalId } ?: candidates.firstOrNull()
+                            }
+                            if (match != null && enrollment.studentUid !in linkedSyncInFlight) {
+                                linkedSyncInFlight.add(enrollment.studentUid)
+                                try {
+                                    cloudRepo.linkEnrollmentToStudent(
+                                        academyId = academy.id,
+                                        studentUid = enrollment.studentUid,
+                                        localStudentId = match.id,
+                                        localBatchId = match.batchId,
+                                        attendanceForStudent = snap.attendance.filter { it.studentId == match.id },
+                                        feesForStudent = snap.fees.filter { it.studentId == match.id }
+                                    )
+                                } finally {
+                                    linkedSyncInFlight.remove(enrollment.studentUid)
+                                }
                             }
                         }
                     }
@@ -330,6 +394,46 @@ class TuitionViewModel(
         val submissions: List<HomeworkSubmissionEntity>,
         val fees: List<FeeRecordEntity>
     )
+
+    private fun normalizeName(raw: String): String =
+        raw.trim().lowercase().replace(Regex("\\s+"), " ")
+
+    private fun resolveFeeCalculation(
+        student: StudentEntity,
+        batch: BatchEntity?,
+        monthKey: String,
+        attendance: List<AttendanceEntity>
+    ): ResolvedFeeCalculation {
+        val effectiveMode = when (student.billingMode) {
+            BillingMode.PER_CLASS.name -> BillingMode.PER_CLASS
+            BillingMode.MONTHLY.name -> BillingMode.MONTHLY
+            else -> BillingMode.fromString(batch?.billingMode ?: BillingMode.MONTHLY.name)
+        }
+        val attendedInMonth = attendance.count {
+            it.studentId == student.id &&
+                it.dateIso.startsWith(monthKey) &&
+                AttendanceStatus.fromString(it.status).let { st ->
+                    st == AttendanceStatus.PRESENT || st == AttendanceStatus.LATE || st == AttendanceStatus.EXCUSED
+                }
+        }
+        val effectiveRate = if (student.billingMode == BillingMode.PER_CLASS.name && student.perClassRate > 0.0) {
+            student.perClassRate
+        } else {
+            batch?.perClassRate ?: student.perClassRate
+        }
+        val monthlyAmt = if (student.monthlyFee > 0.0) student.monthlyFee else (batch?.defaultMonthlyFee ?: 0.0)
+        val computed = if (effectiveMode == BillingMode.PER_CLASS) {
+            attendedInMonth * effectiveRate
+        } else {
+            monthlyAmt
+        }
+        return ResolvedFeeCalculation(
+            effectiveMode = effectiveMode,
+            attendedClassesInMonth = attendedInMonth,
+            ratePerClass = effectiveRate,
+            computedAmount = computed
+        )
+    }
 
     private fun buildUiState(
         snap: DbSnapshot,
@@ -357,9 +461,15 @@ class TuitionViewModel(
         var pendingCount = 0
         var pendingAmount = 0.0
         for (student in activeStudents) {
+            val batch = batchById[student.batchId]
+            val calc = resolveFeeCalculation(student, batch, currentMonthKey, snap.attendance)
             val rec = feeByStudentForMonth[student.id]
             val status = rec?.let { FeeStatus.fromString(it.status) } ?: FeeStatus.PENDING
-            val amount = rec?.amount ?: student.monthlyFee
+            val amount = when {
+                status == FeeStatus.PAID && rec != null -> rec.amount
+                calc.effectiveMode == BillingMode.PER_CLASS -> calc.computedAmount
+                else -> rec?.amount ?: calc.computedAmount
+            }
             if (status == FeeStatus.PENDING || status == FeeStatus.OVERDUE) {
                 pendingCount++
                 pendingAmount += amount
@@ -398,9 +508,14 @@ class TuitionViewModel(
 
         val studentFeeItems = activeStudents.map { student ->
             val batch = batchById[student.batchId]
+            val calc = resolveFeeCalculation(student, batch, currentMonthKey, snap.attendance)
             val feeRec = feeByStudentForMonth[student.id]
             val feeStatus = feeRec?.let { FeeStatus.fromString(it.status) } ?: FeeStatus.PENDING
-            val feeAmt = feeRec?.amount ?: student.monthlyFee
+            val feeAmt = when {
+                feeStatus == FeeStatus.PAID && feeRec != null -> feeRec.amount
+                calc.effectiveMode == BillingMode.PER_CLASS -> calc.computedAmount
+                else -> feeRec?.amount ?: calc.computedAmount
+            }
             val sAttendance = snap.attendance.filter { it.studentId == student.id }
             val sAttended = sAttendance.count {
                 val st = AttendanceStatus.fromString(it.status)
@@ -414,7 +529,10 @@ class TuitionViewModel(
                 feeAmount = feeAmt,
                 paidDateIso = feeRec?.paidDateIso,
                 overallAttendancePct = sPct,
-                totalMarkedClasses = sAttendance.size
+                totalMarkedClasses = sAttendance.size,
+                effectiveBillingMode = calc.effectiveMode,
+                attendedClassesInMonth = calc.attendedClassesInMonth,
+                ratePerClass = calc.ratePerClass
             )
         }.filter { item ->
             val matchesFilter = when (params.feeFilter) {
@@ -452,9 +570,14 @@ class TuitionViewModel(
                 val total = studentAllRecords.size
                 val pct = if (total > 0) ((p + l + e) * 100) / total else 0
 
+                val calc = resolveFeeCalculation(student, batch, currentMonthKey, snap.attendance)
                 val feeRec = feeByStudentForMonth[student.id]
                 val fStatus = feeRec?.let { FeeStatus.fromString(it.status) } ?: FeeStatus.PENDING
-                val fAmt = feeRec?.amount ?: student.monthlyFee
+                val fAmt = when {
+                    fStatus == FeeStatus.PAID && feeRec != null -> feeRec.amount
+                    calc.effectiveMode == BillingMode.PER_CLASS -> calc.computedAmount
+                    else -> feeRec?.amount ?: calc.computedAmount
+                }
 
                 StudentHistoryDetail(
                     student = student,
@@ -468,29 +591,44 @@ class TuitionViewModel(
                     excusedCount = e,
                     overallPercentage = pct,
                     currentFeeStatus = fStatus,
-                    currentFeeAmount = fAmt
+                    currentFeeAmount = fAmt,
+                    effectiveBillingMode = calc.effectiveMode,
+                    attendedClassesInMonth = calc.attendedClassesInMonth,
+                    ratePerClass = calc.ratePerClass
                 )
             }
         }
 
-        val logImagesKb = snap.logs.sumOf { if (it.homeworkImageBase64.isNotBlank()) it.homeworkImageCompressedKb else 0 }
-        val submissionImagesKb = snap.submissions.sumOf { if (it.answerImageBase64.isNotBlank()) it.imageCompressedKb else 0 }
+        val logImagesKb = snap.logs.sumOf { if (it.allHomeworkImages().isNotEmpty()) it.homeworkImageCompressedKb else 0 }
+        val submissionImagesKb = snap.submissions.sumOf { if (it.allAnswerImages().isNotEmpty()) it.imageCompressedKb else 0 }
         val cloudSubmissionKb = tutorCloud.cloudSubmissions.sumOf {
-            if (it.answerImageBase64.isNotBlank()) it.imageCompressedKb else 0
+            if (it.allAnswerImages().isNotEmpty()) it.imageCompressedKb else 0
         }
         val clearableLogKb = snap.logs
-            .filter { HomeworkStatus.fromString(it.homeworkStatus) == HomeworkStatus.COMPLETED && it.homeworkImageBase64.isNotBlank() }
+            .filter { HomeworkStatus.fromString(it.homeworkStatus) == HomeworkStatus.COMPLETED && it.allHomeworkImages().isNotEmpty() }
             .sumOf { it.homeworkImageCompressedKb }
         val clearableSubKb = snap.submissions
-            .filter { it.isChecked && it.answerImageBase64.isNotBlank() }
+            .filter { it.isChecked && it.allAnswerImages().isNotEmpty() }
             .sumOf { it.imageCompressedKb }
         val clearableCloudSubKb = tutorCloud.cloudSubmissions
-            .filter { it.checked && it.answerImageBase64.isNotBlank() }
+            .filter { it.checked && it.allAnswerImages().isNotEmpty() }
             .sumOf { it.imageCompressedKb }
+
+        val activeCloudNotifications = if (params.appMode == AppMode.STUDENT) {
+            studentCloud?.cloudNotifications.orEmpty()
+        } else {
+            tutorCloud.cloudNotifications
+        }
+        val unreadNotifCount = activeCloudNotifications.count { notif ->
+            val createdMs = notif.createdAt?.toDate()?.time ?: Long.MAX_VALUE
+            createdMs > params.lastReadNotifMs
+        }
+        val pendingClaimsCount = tutorCloud.cloudPaymentClaims.count { it.status == "PENDING" }
 
         return TuitionUiState(
             appMode = params.appMode,
             activeTab = params.activeTab,
+            studentTab = params.studentTab,
             batches = snap.batches,
             students = snap.students,
             attendanceRecords = snap.attendance,
@@ -527,10 +665,16 @@ class TuitionViewModel(
             configuredTutorId = params.configuredTutorId,
             isTutorAuthenticated = params.isTutorAuthenticated,
             tutorAuthError = params.tutorAuthError,
+            academySettings = params.academySettings,
+            prefilledInviteCode = params.prefilledInviteCode,
             cloudAcademyCode = tutorCloud.ownedAcademy?.id,
             cloudMemberCount = tutorCloud.ownedAcademy?.memberUids?.size ?: 0,
             cloudSubmissions = tutorCloud.cloudSubmissions,
             cloudEnrollments = tutorCloud.cloudEnrollments,
+            cloudPaymentClaims = tutorCloud.cloudPaymentClaims,
+            cloudNotifications = activeCloudNotifications,
+            pendingPaymentClaimsCount = pendingClaimsCount,
+            unreadNotificationsCount = unreadNotifCount,
             joinedCloudState = studentCloud,
             cloudStudentName = cloudRepo.getSavedJoinedStudentName(userUid),
             cloudJoinError = params.cloudJoinError,
@@ -565,6 +709,7 @@ class TuitionViewModel(
             val l = batchAtt.count { AttendanceStatus.fromString(it.status) == AttendanceStatus.LATE }
             val a = batchAtt.count { AttendanceStatus.fromString(it.status) == AttendanceStatus.ABSENT }
             val e = batchAtt.count { AttendanceStatus.fromString(it.status) == AttendanceStatus.EXCUSED }
+            val images = log?.allHomeworkImages().orEmpty()
 
             DayBatchSummary(
                 batch = batch,
@@ -578,7 +723,8 @@ class TuitionViewModel(
                 topicTaught = log?.topicTaught ?: "",
                 homeworkAssigned = log?.homeworkAssigned ?: "",
                 homeworkStatus = log?.let { HomeworkStatus.fromString(it.homeworkStatus) } ?: HomeworkStatus.NONE,
-                homeworkImageBase64 = log?.homeworkImageBase64 ?: "",
+                homeworkImageBase64 = images.firstOrNull() ?: (log?.homeworkImageBase64 ?: ""),
+                homeworkImages = images,
                 homeworkImageOriginalKb = log?.homeworkImageOriginalKb ?: 0,
                 homeworkImageCompressedKb = log?.homeworkImageCompressedKb ?: 0,
                 homeworkImageCleared = log?.homeworkImageCleared ?: false
@@ -648,6 +794,19 @@ class TuitionViewModel(
 
     // --- Navigation & Mode Actions ---
 
+    fun handleIncomingInviteCode(rawCode: String?) {
+        val cleaned = rawCode?.trim()?.uppercase().orEmpty()
+        if (cleaned.isBlank()) return
+        navParams.update {
+            it.copy(
+                appMode = AppMode.STUDENT,
+                prefilledInviteCode = cleaned,
+                cloudJoinError = null
+            )
+        }
+        _events.tryEmit("Academy invite code $cleaned pre-filled")
+    }
+
     fun setAppMode(mode: AppMode) {
         navParams.update { current ->
             if (mode == AppMode.STUDENT && current.appMode == AppMode.TUTOR) {
@@ -669,6 +828,10 @@ class TuitionViewModel(
         }
     }
 
+    fun setStudentTab(tab: StudentTab) {
+        navParams.update { it.copy(studentTab = tab) }
+    }
+
     fun setupTutorCredentials(tutorId: String, password: String, confirmPassword: String) {
         val cleanId = tutorId.trim()
         if (cleanId.isEmpty()) {
@@ -684,11 +847,14 @@ class TuitionViewModel(
             return
         }
         authStore.saveCredentials(cleanId, password)
+        val updatedSettings = settingsStore.load().copy(tutorName = cleanId)
+        settingsStore.save(updatedSettings)
         navParams.update {
             it.copy(
                 isTutorConfigured = true,
                 configuredTutorId = cleanId,
                 isTutorAuthenticated = true,
+                academySettings = updatedSettings,
                 tutorAuthError = null
             )
         }
@@ -747,6 +913,48 @@ class TuitionViewModel(
             )
         }
         _events.tryEmit("Tutor workspace locked")
+    }
+
+    fun saveAcademySettings(settings: TutorAcademySettings) {
+        val clean = settings.copy(
+            academyName = settings.academyName.trim().ifEmpty { "Bindu's Academy" },
+            tutorName = settings.tutorName.trim().ifEmpty { authStore.getConfiguredTutorId() ?: "Bindu" },
+            phone = settings.phone.trim(),
+            whatsapp = settings.whatsapp.trim(),
+            email = settings.email.trim(),
+            callingHours = settings.callingHours.trim(),
+            upiId = settings.upiId.trim()
+        )
+        settingsStore.save(clean)
+        navParams.update { it.copy(academySettings = clean) }
+        viewModelScope.launch {
+            val existingCode = uiState.value.cloudAcademyCode
+            val academyId = existingCode ?: cloudRepo.ensureOrCreateTutorAcademy(
+                academyName = clean.academyName,
+                tutorName = clean.tutorName,
+                settings = clean
+            ).getOrNull()?.id
+            if (academyId != null) {
+                cloudRepo.updateAcademySettings(academyId, clean)
+                    .onSuccess { _events.tryEmit("Academy contact & UPI settings synced") }
+                    .onFailure { err -> _events.tryEmit(err.friendlyFirestoreMessage("Settings saved locally")) }
+            } else {
+                _events.tryEmit("Academy settings saved")
+            }
+        }
+    }
+
+    fun updateSystemAlertsEnabled(enabled: Boolean) {
+        settingsStore.setSystemAlertsEnabled(enabled)
+        navParams.update {
+            it.copy(academySettings = it.academySettings.copy(systemAlertsEnabled = enabled))
+        }
+    }
+
+    fun markNotificationsRead() {
+        val now = System.currentTimeMillis()
+        cloudRepo.setLastReadNotificationMs(userUid, now)
+        navParams.update { it.copy(lastReadNotifMs = now) }
     }
 
     fun loginStudentByName(rawName: String) {
@@ -831,21 +1039,64 @@ class TuitionViewModel(
     fun syncWorkspaceToCloud(quiet: Boolean = false) {
         viewModelScope.launch {
             navParams.update { it.copy(isCloudBusy = true) }
-            val tutorName = authStore.getConfiguredTutorId()?.takeIf { it.isNotBlank() } ?: "Bindu"
-            val academyResult = cloudRepo.ensureOrCreateTutorAcademy("Bindu's Academy", tutorName)
+            val settings = uiState.value.academySettings
+            val tutorName = settings.tutorName.takeIf { it.isNotBlank() }
+                ?: authStore.getConfiguredTutorId()?.takeIf { it.isNotBlank() }
+                ?: "Bindu"
+            val academyResult = cloudRepo.ensureOrCreateTutorAcademy(
+                academyName = settings.academyName.ifBlank { "Bindu's Academy" },
+                tutorName = tutorName,
+                settings = settings
+            )
             academyResult.fold(
                 onSuccess = { academy ->
                     val state = uiState.value
-                    val linkedMap = linkedUidByStudentDocId(state.cloudEnrollments)
+                    val linkedMap = linkedUidByStudentDocId(
+                        enrollments = state.cloudEnrollments,
+                        cloudStudents = tutorCloudStateFlow.value.cloudStudents
+                    )
+                    // Build effective fees for current month so PER_CLASS fees are also up to date
+                    val monthKey = state.feeMonth.toKey()
+                    val existingFeeKeys = state.feeRecords.map { "${it.studentId}_${it.monthKey}" }.toSet()
+                    val enrichedFees = state.feeRecords.map { rec ->
+                        val student = state.students.firstOrNull { it.id == rec.studentId }
+                        val batch = student?.let { st -> state.batches.firstOrNull { it.id == st.batchId } }
+                        if (student != null) {
+                            val calc = resolveFeeCalculation(student, batch, rec.monthKey, state.attendanceRecords)
+                            if (calc.effectiveMode == BillingMode.PER_CLASS && rec.status != FeeStatus.PAID.name) {
+                                rec.copy(
+                                    amount = calc.computedAmount,
+                                    billingMode = BillingMode.PER_CLASS.name,
+                                    attendedClasses = calc.attendedClassesInMonth,
+                                    ratePerClass = calc.ratePerClass
+                                )
+                            } else rec
+                        } else rec
+                    } + state.students.filter { it.isActive && "${it.id}_$monthKey" !in existingFeeKeys }
+                        .map { st ->
+                            val batch = state.batches.firstOrNull { it.id == st.batchId }
+                            val calc = resolveFeeCalculation(st, batch, monthKey, state.attendanceRecords)
+                            FeeRecordEntity(
+                                studentId = st.id,
+                                monthKey = monthKey,
+                                amount = calc.computedAmount,
+                                status = FeeStatus.PENDING.name,
+                                billingMode = calc.effectiveMode.name,
+                                attendedClasses = calc.attendedClassesInMonth,
+                                ratePerClass = calc.ratePerClass
+                            )
+                        }
+
                     val syncRes = cloudRepo.syncFullLocalWorkspaceToCloud(
                         academyId = academy.id,
                         batches = state.batches,
                         students = state.students,
                         attendance = state.attendanceRecords,
                         logs = state.sessionLogs,
-                        fees = state.feeRecords,
+                        fees = enrichedFees,
                         existingLinkedUids = linkedMap
                     )
+                    cloudRepo.updateAcademySettings(academy.id, settings)
                     syncRes.onFailure { err ->
                         _events.tryEmit(err.friendlyFirestoreMessage("Cloud sync failed"))
                     }
@@ -861,14 +1112,20 @@ class TuitionViewModel(
         }
     }
 
-    fun joinCloudAcademy(code: String, studentName: String) {
+    fun joinCloudAcademy(code: String, studentName: String, preferredBatchId: String = "") {
         viewModelScope.launch {
             navParams.update { it.copy(isCloudBusy = true, cloudJoinError = null) }
-            val res = cloudRepo.joinAcademyByCode(code, studentName)
+            val res = cloudRepo.joinAcademyByCode(code, studentName, preferredBatchId)
             res.fold(
                 onSuccess = { academy ->
                     joinedAcademyIdFlow.value = academy.id
-                    navParams.update { it.copy(isCloudBusy = false, cloudJoinError = null) }
+                    navParams.update {
+                        it.copy(
+                            isCloudBusy = false,
+                            cloudJoinError = null,
+                            studentTab = StudentTab.DASHBOARD
+                        )
+                    }
                     _events.tryEmit("Joined ${academy.academyName} (${academy.id})")
                 },
                 onFailure = { err ->
@@ -880,6 +1137,15 @@ class TuitionViewModel(
                     }
                 }
             )
+        }
+    }
+
+    fun selectStudentCloudBatch(batchId: String) {
+        val academyId = uiState.value.joinedCloudState?.joinedAcademyId ?: return
+        viewModelScope.launch {
+            cloudRepo.updateEnrollmentBatch(academyId, batchId)
+                .onSuccess { _events.tryEmit("Batch selection updated") }
+                .onFailure { err -> _events.tryEmit(err.friendlyFirestoreMessage("Could not change batch")) }
         }
     }
 
@@ -896,7 +1162,7 @@ class TuitionViewModel(
     fun submitCloudHomeworkAnswer(
         sessionLogId: String,
         answerText: String,
-        answerImageBase64: String,
+        answerImages: List<String>,
         imageOriginalKb: Int,
         imageCompressedKb: Int
     ) {
@@ -915,7 +1181,7 @@ class TuitionViewModel(
                 studentName = studentName,
                 linkedStudentId = linkedStudentId,
                 answerText = answerText,
-                answerImageBase64 = answerImageBase64,
+                answerImagesBase64 = answerImages,
                 imageOriginalKb = imageOriginalKb,
                 imageCompressedKb = imageCompressedKb
             )
@@ -930,24 +1196,169 @@ class TuitionViewModel(
     fun markCloudSubmissionChecked(
         submissionId: String,
         tutorRemark: String,
+        reviewStatus: SubmissionReviewStatus = SubmissionReviewStatus.REVIEWED,
         clearImageNow: Boolean
     ) {
         val academyId = uiState.value.cloudAcademyCode ?: return
+        val sub = uiState.value.cloudSubmissions.firstOrNull { it.id == submissionId }
         viewModelScope.launch {
             val res = cloudRepo.markCloudSubmissionCheckedAndClear(
                 academyId = academyId,
                 submissionId = submissionId,
                 tutorRemark = tutorRemark,
+                reviewStatus = reviewStatus,
                 clearImageNow = clearImageNow
             )
             res.fold(
                 onSuccess = {
+                    if (sub != null && sub.studentUid.isNotBlank()) {
+                        cloudRepo.sendCloudNotification(
+                            academyId = academyId,
+                            title = "Homework ${reviewStatus.label}",
+                            message = tutorRemark.trim().ifBlank {
+                                "Your tutor marked your homework as ${reviewStatus.label}."
+                            },
+                            category = "HOMEWORK",
+                            targetStudentUid = sub.studentUid
+                        )
+                    }
                     _events.tryEmit(
-                        if (clearImageNow) "Checked & cloud image cleared"
-                        else "Submission marked checked"
+                        if (clearImageNow) "${reviewStatus.label} & cloud photos cleared"
+                        else "Marked ${reviewStatus.label}"
                     )
                 },
                 onFailure = { err -> _events.tryEmit(err.friendlyFirestoreMessage("Update failed")) }
+            )
+        }
+    }
+
+    fun submitStudentPaymentClaim(
+        monthKey: String,
+        amount: Double,
+        upiIdUsed: String,
+        transactionNote: String,
+        proofImageBase64: String
+    ) {
+        val cloudState = uiState.value.joinedCloudState ?: return
+        val academy = cloudState.joinedAcademy ?: return
+        val studentName = uiState.value.cloudStudentName.ifBlank {
+            cloudState.cloudStudents.firstOrNull()?.name ?: "Student"
+        }
+        val linkedStudentId = cloudState.cloudStudents.firstOrNull()?.id ?: ""
+        viewModelScope.launch {
+            navParams.update { it.copy(isCloudBusy = true) }
+            val res = cloudRepo.submitPaymentClaim(
+                academyId = academy.id,
+                ownerUid = academy.ownerUid,
+                studentId = linkedStudentId,
+                studentName = studentName,
+                monthKey = monthKey,
+                amount = amount,
+                upiIdUsed = upiIdUsed,
+                transactionNote = transactionNote,
+                proofImageBase64 = proofImageBase64
+            )
+            navParams.update { it.copy(isCloudBusy = false) }
+            res.fold(
+                onSuccess = { _events.tryEmit("Payment confirmation sent to Tutor for verification") },
+                onFailure = { err -> _events.tryEmit(err.friendlyFirestoreMessage("Failed to submit payment claim")) }
+            )
+        }
+    }
+
+    fun approveOrRejectPaymentClaim(
+        claim: CloudPaymentClaim,
+        approve: Boolean,
+        tutorNote: String = ""
+    ) {
+        val academyId = uiState.value.cloudAcademyCode ?: return
+        viewModelScope.launch {
+            val res = cloudRepo.reviewPaymentClaim(
+                academyId = academyId,
+                claimId = claim.id,
+                approve = approve,
+                tutorNote = tutorNote,
+                clearProofImage = approve
+            )
+            res.fold(
+                onSuccess = {
+                    val localStudentId = claim.studentId.removePrefix("s_").toLongOrNull()
+                        ?: uiState.value.cloudEnrollments
+                            .firstOrNull { it.studentUid == claim.studentUid }
+                            ?.linkedStudentId?.removePrefix("s_")?.toLongOrNull()
+                    if (approve && localStudentId != null) {
+                        val state = uiState.value
+                        val student = state.students.firstOrNull { it.id == localStudentId }
+                        val batch = student?.let { st -> state.batches.firstOrNull { it.id == st.batchId } }
+                        val calc = student?.let { resolveFeeCalculation(it, batch, claim.monthKey, state.attendanceRecords) }
+                        repository.setFeeStatus(
+                            studentId = localStudentId,
+                            monthKey = claim.monthKey,
+                            amount = claim.amount,
+                            status = FeeStatus.PAID,
+                            billingMode = calc?.effectiveMode ?: BillingMode.MONTHLY,
+                            attendedClasses = calc?.attendedClassesInMonth ?: 0,
+                            ratePerClass = calc?.ratePerClass ?: 0.0
+                        )
+                        cloudRepo.upsertFee(
+                            academyId = academyId,
+                            fee = FeeRecordEntity(
+                                studentId = localStudentId,
+                                monthKey = claim.monthKey,
+                                amount = claim.amount,
+                                status = FeeStatus.PAID.name,
+                                paidDateIso = CalendarDate.today().toIso(),
+                                billingMode = calc?.effectiveMode?.name ?: BillingMode.MONTHLY.name,
+                                attendedClasses = calc?.attendedClassesInMonth ?: 0,
+                                ratePerClass = calc?.ratePerClass ?: 0.0
+                            ),
+                            studentUid = claim.studentUid
+                        )
+                    }
+                    if (claim.studentUid.isNotBlank()) {
+                        cloudRepo.sendCloudNotification(
+                            academyId = academyId,
+                            title = if (approve) "Fee Payment Approved" else "Payment Claim Needs Check",
+                            message = if (approve) {
+                                "Your fee payment for ${claim.monthKey} has been verified and marked Paid."
+                            } else {
+                                tutorNote.ifBlank { "Please verify your fee receipt for ${claim.monthKey}." }
+                            },
+                            category = "FEE",
+                            targetStudentUid = claim.studentUid
+                        )
+                    }
+                    _events.tryEmit(if (approve) "Payment approved & marked Paid" else "Payment claim declined")
+                },
+                onFailure = { err -> _events.tryEmit(err.friendlyFirestoreMessage("Could not review claim")) }
+            )
+        }
+    }
+
+    fun sendNotification(
+        title: String,
+        message: String,
+        category: String = "REMINDER",
+        batchId: Long? = null,
+        targetStudentUid: String = ""
+    ) {
+        val academyId = uiState.value.cloudAcademyCode
+        if (academyId == null) {
+            _events.tryEmit("Tap Sync Now first to activate Cloud Alerts")
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudRepo.sendCloudNotification(
+                academyId = academyId,
+                title = title,
+                message = message,
+                category = category,
+                batchId = batchId?.let { "b_$it" } ?: "",
+                targetStudentUid = targetStudentUid
+            )
+            res.fold(
+                onSuccess = { _events.tryEmit("Alert sent to students") },
+                onFailure = { err -> _events.tryEmit(err.friendlyFirestoreMessage("Failed to send alert")) }
             )
         }
     }
@@ -960,6 +1371,7 @@ class TuitionViewModel(
                 academyId = academyId,
                 studentUid = enrollment.studentUid,
                 localStudentId = student.id,
+                localBatchId = student.batchId,
                 attendanceForStudent = state.attendanceRecords.filter { it.studentId == student.id },
                 feesForStudent = state.feeRecords.filter { it.studentId == student.id }
             )
@@ -970,17 +1382,33 @@ class TuitionViewModel(
         }
     }
 
-    private fun linkedUidByStudentDocId(enrollments: List<CloudEnrollment>): Map<String, String> {
-        return enrollments
-            .filter { it.linkedStudentId.isNotBlank() && it.studentUid.isNotBlank() }
-            .associate { it.linkedStudentId to it.studentUid }
+    private fun linkedUidByStudentDocId(
+        enrollments: List<CloudEnrollment>,
+        cloudStudents: List<com.example.data.cloud.CloudStudent> = emptyList()
+    ): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        for (st in cloudStudents) {
+            if (st.id.isNotBlank() && st.linkedUid.isNotBlank()) {
+                map[st.id] = st.linkedUid
+            }
+        }
+        for (enr in enrollments) {
+            if (enr.linkedStudentId.isNotBlank() && enr.studentUid.isNotBlank()) {
+                map.putIfAbsent(enr.linkedStudentId, enr.studentUid)
+            }
+        }
+        return map
     }
 
     private fun linkedUidForLocalStudent(localStudentId: Long): String {
         val targetDocId = "s_$localStudentId"
-        return uiState.value.cloudEnrollments
-            .firstOrNull { it.linkedStudentId == targetDocId }
-            ?.studentUid ?: ""
+        val fromEnroll = uiState.value.cloudEnrollments
+            .firstOrNull { it.linkedStudentId == targetDocId && it.studentUid.isNotBlank() }
+            ?.studentUid
+        if (!fromEnroll.isNullOrBlank()) return fromEnroll
+        return tutorCloudStateFlow.value.cloudStudents
+            .firstOrNull { (it.id == targetDocId || it.localStudentId == localStudentId) && it.linkedUid.isNotBlank() }
+            ?.linkedUid ?: ""
     }
 
     fun setActiveTab(tab: TutorTab) {
@@ -1065,6 +1493,8 @@ class TuitionViewModel(
         timeSlot: String,
         meetingLink: String,
         defaultMonthlyFee: Double,
+        billingMode: BillingMode = BillingMode.MONTHLY,
+        perClassRate: Double = 200.0,
         colorIndex: Int
     ) {
         if (name.isBlank() || subject.isBlank()) return
@@ -1079,6 +1509,8 @@ class TuitionViewModel(
                 timeSlot = timeSlot.trim().ifBlank { "5:00 PM - 6:00 PM" },
                 meetingLink = meetingLink.trim(),
                 defaultMonthlyFee = defaultMonthlyFee,
+                billingMode = billingMode.name,
+                perClassRate = perClassRate,
                 colorIndex = colorIndex
             )
             val savedId = repository.saveBatch(entity)
@@ -1099,7 +1531,7 @@ class TuitionViewModel(
         }
     }
 
-    fun updateMeetingLink(batchId: Long, link: String) {
+    fun updateMeetingLink(batchId: Long, link: String, notifyStudents: Boolean = false) {
         viewModelScope.launch {
             repository.updateBatchMeetingLink(batchId, link)
             val updated = uiState.value.batches.firstOrNull { it.id == batchId }
@@ -1107,8 +1539,17 @@ class TuitionViewModel(
             val academyId = uiState.value.cloudAcademyCode
             if (academyId != null && updated != null) {
                 cloudRepo.upsertBatch(academyId, updated)
+                if (notifyStudents && updated.meetingLink.isNotBlank()) {
+                    cloudRepo.sendCloudNotification(
+                        academyId = academyId,
+                        title = "Live Class Link Ready • ${updated.name}",
+                        message = "Join ${updated.subject} (${updated.timeSlot}). Link: ${updated.meetingLink}",
+                        category = "LIVE_CLASS",
+                        batchId = "b_$batchId"
+                    )
+                }
             }
-            _events.tryEmit("Live class link saved")
+            _events.tryEmit(if (notifyStudents) "Live class link saved & alert sent" else "Live class link saved")
         }
     }
 
@@ -1117,7 +1558,9 @@ class TuitionViewModel(
         batchId: Long,
         name: String,
         phone: String,
-        monthlyFee: Double
+        monthlyFee: Double,
+        billingMode: String = "INHERIT",
+        perClassRate: Double = 0.0
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
@@ -1126,7 +1569,9 @@ class TuitionViewModel(
                 batchId = batchId,
                 name = name.trim(),
                 phone = phone.trim(),
-                monthlyFee = monthlyFee
+                monthlyFee = monthlyFee,
+                billingMode = billingMode,
+                perClassRate = perClassRate
             )
             val savedId = repository.saveStudent(entity)
             uiState.value.cloudAcademyCode?.let { academyId ->
@@ -1153,6 +1598,42 @@ class TuitionViewModel(
         }
     }
 
+    private suspend fun syncPerClassFeeAfterAttendance(
+        academyId: String,
+        studentId: Long,
+        dateIso: String,
+        latestStatus: AttendanceStatus
+    ) {
+        val state = uiState.value
+        val student = state.students.firstOrNull { it.id == studentId } ?: return
+        val batch = state.batches.firstOrNull { it.id == student.batchId }
+        val monthKey = dateIso.take(7)
+        val existingRec = state.feeRecords.firstOrNull { it.studentId == studentId && it.monthKey == monthKey }
+        if (existingRec?.status == FeeStatus.PAID.name) return
+
+        // Recompute including this newly marked status
+        val updatedAtt = state.attendanceRecords
+            .filterNot { it.batchId == student.batchId && it.studentId == studentId && it.dateIso == dateIso } +
+            AttendanceEntity(batchId = student.batchId, studentId = studentId, dateIso = dateIso, status = latestStatus.name)
+        val calc = resolveFeeCalculation(student, batch, monthKey, updatedAtt)
+        if (calc.effectiveMode == BillingMode.PER_CLASS) {
+            cloudRepo.upsertFee(
+                academyId = academyId,
+                fee = FeeRecordEntity(
+                    studentId = studentId,
+                    monthKey = monthKey,
+                    amount = calc.computedAmount,
+                    status = existingRec?.status ?: FeeStatus.PENDING.name,
+                    paidDateIso = existingRec?.paidDateIso,
+                    billingMode = BillingMode.PER_CLASS.name,
+                    attendedClasses = calc.attendedClassesInMonth,
+                    ratePerClass = calc.ratePerClass
+                ),
+                studentUid = linkedUidForLocalStudent(studentId)
+            )
+        }
+    }
+
     fun markStudentAttendance(
         batchId: Long,
         studentId: Long,
@@ -1173,6 +1654,7 @@ class TuitionViewModel(
                     ),
                     studentUid = linkedUidForLocalStudent(studentId)
                 )
+                syncPerClassFeeAfterAttendance(academyId, studentId, dateIso, status)
             }
         }
     }
@@ -1200,6 +1682,7 @@ class TuitionViewModel(
                         ),
                         studentUid = linkedUidForLocalStudent(sId)
                     )
+                    syncPerClassFeeAfterAttendance(academyId, sId, dateIso, AttendanceStatus.PRESENT)
                 }
             }
             _events.tryEmit("Marked ${studentIds.size} students Present")
@@ -1237,26 +1720,30 @@ class TuitionViewModel(
         topicTaught: String,
         homeworkAssigned: String,
         homeworkStatus: HomeworkStatus,
-        homeworkImageBase64: String = "",
+        homeworkImages: List<String> = emptyList(),
         homeworkImageOriginalKb: Int = 0,
         homeworkImageCompressedKb: Int = 0,
-        homeworkImageCleared: Boolean = false
+        homeworkImageCleared: Boolean = false,
+        notifyStudents: Boolean = false
     ) {
         viewModelScope.launch {
             val dateIso = date.toIso()
+            val cleanImages = homeworkImages.filter { it.isNotBlank() }.take(4)
             repository.saveSessionLog(
                 batchId = batchId,
                 dateIso = dateIso,
                 topicTaught = topicTaught,
                 homeworkAssigned = homeworkAssigned,
                 homeworkStatus = homeworkStatus,
-                homeworkImageBase64 = homeworkImageBase64,
+                homeworkImageBase64 = cleanImages.firstOrNull() ?: "",
+                homeworkImages = cleanImages,
                 homeworkImageOriginalKb = homeworkImageOriginalKb,
                 homeworkImageCompressedKb = homeworkImageCompressedKb,
                 homeworkImageCleared = homeworkImageCleared
             )
             uiState.value.cloudAcademyCode?.let { academyId ->
-                val clearOnComplete = homeworkStatus == HomeworkStatus.COMPLETED && homeworkImageBase64.isNotBlank()
+                val clearOnComplete = homeworkStatus == HomeworkStatus.COMPLETED && cleanImages.isNotEmpty()
+                val finalImages = if (clearOnComplete) emptyList() else cleanImages
                 cloudRepo.upsertSessionLog(
                     academyId,
                     SessionLogEntity(
@@ -1265,15 +1752,30 @@ class TuitionViewModel(
                         topicTaught = topicTaught.trim(),
                         homeworkAssigned = homeworkAssigned.trim(),
                         homeworkStatus = homeworkStatus.name,
-                        homeworkImageBase64 = if (clearOnComplete) "" else homeworkImageBase64,
+                        homeworkImageBase64 = finalImages.firstOrNull() ?: "",
+                        homeworkImagesJson = PhotoListCodec.encode(finalImages),
                         homeworkImageOriginalKb = homeworkImageOriginalKb,
                         homeworkImageCompressedKb = if (clearOnComplete) 0 else homeworkImageCompressedKb,
                         homeworkImageCleared = homeworkImageCleared || clearOnComplete
                     )
                 )
+                if (notifyStudents && (homeworkAssigned.isNotBlank() || topicTaught.isNotBlank())) {
+                    val bName = uiState.value.batches.firstOrNull { it.id == batchId }?.name ?: "Class"
+                    cloudRepo.sendCloudNotification(
+                        academyId = academyId,
+                        title = if (homeworkAssigned.isNotBlank()) "New Homework • $bName" else "Class Summary • $bName",
+                        message = buildString {
+                            if (topicTaught.isNotBlank()) append("Topic: ${topicTaught.trim()}. ")
+                            if (homeworkAssigned.isNotBlank()) append("Homework: ${homeworkAssigned.trim()}")
+                            if (cleanImages.isNotEmpty()) append(" (${cleanImages.size} photo(s) attached)")
+                        },
+                        category = "HOMEWORK",
+                        batchId = "b_$batchId"
+                    )
+                }
             }
-            val msg = if (homeworkStatus == HomeworkStatus.COMPLETED && homeworkImageBase64.isNotBlank()) {
-                "Homework marked completed & image cleared"
+            val msg = if (homeworkStatus == HomeworkStatus.COMPLETED && cleanImages.isNotEmpty()) {
+                "Homework marked completed & photos cleared"
             } else {
                 "Topic & homework saved"
             }
@@ -1301,12 +1803,13 @@ class TuitionViewModel(
                     academyId,
                     targetLog.copy(
                         homeworkImageBase64 = "",
+                        homeworkImagesJson = "[]",
                         homeworkImageCompressedKb = 0,
                         homeworkImageCleared = true
                     )
                 )
             }
-            _events.tryEmit("Homework photo cleared to save space")
+            _events.tryEmit("Homework photos cleared to save space")
         }
     }
 
@@ -1314,16 +1817,18 @@ class TuitionViewModel(
         sessionLogId: Long,
         studentId: Long,
         answerText: String,
-        answerImageBase64: String,
+        answerImages: List<String>,
         imageOriginalKb: Int,
         imageCompressedKb: Int
     ) {
+        val clean = answerImages.filter { it.isNotBlank() }.take(4)
         viewModelScope.launch {
             repository.submitHomeworkAnswer(
                 sessionLogId = sessionLogId,
                 studentId = studentId,
                 answerText = answerText,
-                answerImageBase64 = answerImageBase64,
+                answerImageBase64 = clean.firstOrNull() ?: "",
+                answerImages = clean,
                 imageOriginalKb = imageOriginalKb,
                 imageCompressedKb = imageCompressedKb
             )
@@ -1334,13 +1839,14 @@ class TuitionViewModel(
     fun markSubmissionChecked(
         submissionId: Long,
         tutorRemark: String,
-        clearImageNow: Boolean
+        clearImageNow: Boolean,
+        reviewStatus: SubmissionReviewStatus = SubmissionReviewStatus.REVIEWED
     ) {
         viewModelScope.launch {
-            repository.markSubmissionChecked(submissionId, tutorRemark, clearImageNow)
+            repository.markSubmissionChecked(submissionId, tutorRemark, clearImageNow, reviewStatus)
             _events.tryEmit(
-                if (clearImageNow) "Checked & answer image cleared"
-                else "Submission marked checked"
+                if (clearImageNow) "${reviewStatus.label} & answer photos cleared"
+                else "Marked ${reviewStatus.label}"
             )
         }
     }
@@ -1351,12 +1857,13 @@ class TuitionViewModel(
             val academyId = uiState.value.cloudAcademyCode
             if (academyId != null) {
                 val clearableCloud = uiState.value.cloudSubmissions
-                    .filter { it.checked && it.answerImageBase64.isNotBlank() }
+                    .filter { it.checked && it.allAnswerImages().isNotEmpty() }
                 for (sub in clearableCloud) {
                     val res = cloudRepo.markCloudSubmissionCheckedAndClear(
                         academyId = academyId,
                         submissionId = sub.id,
                         tutorRemark = sub.tutorRemark.ifBlank { "Checked" },
+                        reviewStatus = SubmissionReviewStatus.fromString(sub.reviewStatus, sub.checked),
                         clearImageNow = true
                     )
                     if (res.isSuccess) {
@@ -1365,13 +1872,14 @@ class TuitionViewModel(
                 }
                 val completedLogs = uiState.value.sessionLogs.filter {
                     HomeworkStatus.fromString(it.homeworkStatus) == HomeworkStatus.COMPLETED &&
-                        it.homeworkImageBase64.isNotBlank()
+                        it.allHomeworkImages().isNotEmpty()
                 }
                 for (log in completedLogs) {
                     cloudRepo.upsertSessionLog(
                         academyId,
                         log.copy(
                             homeworkImageBase64 = "",
+                            homeworkImagesJson = "[]",
                             homeworkImageCompressedKb = 0,
                             homeworkImageCleared = true
                         )
@@ -1387,7 +1895,24 @@ class TuitionViewModel(
 
     fun setFeeStatus(studentId: Long, monthKey: String, amount: Double, status: FeeStatus) {
         viewModelScope.launch {
-            repository.setFeeStatus(studentId, monthKey, amount, status)
+            val state = uiState.value
+            val student = state.students.firstOrNull { it.id == studentId }
+            val batch = student?.let { st -> state.batches.firstOrNull { it.id == st.batchId } }
+            val calc = student?.let { resolveFeeCalculation(it, batch, monthKey, state.attendanceRecords) }
+            val mode = calc?.effectiveMode ?: BillingMode.MONTHLY
+            val attended = calc?.attendedClassesInMonth ?: 0
+            val rate = calc?.ratePerClass ?: 0.0
+
+            repository.setFeeStatus(
+                studentId = studentId,
+                monthKey = monthKey,
+                amount = amount,
+                status = status,
+                billingMode = mode,
+                attendedClasses = attended,
+                ratePerClass = rate
+            )
+            val studentUid = linkedUidForLocalStudent(studentId)
             uiState.value.cloudAcademyCode?.let { academyId ->
                 val paidIso = if (status == FeeStatus.PAID) CalendarDate.today().toIso() else null
                 cloudRepo.upsertFee(
@@ -1397,10 +1922,22 @@ class TuitionViewModel(
                         monthKey = monthKey,
                         amount = amount,
                         status = status.name,
-                        paidDateIso = paidIso
+                        paidDateIso = paidIso,
+                        billingMode = mode.name,
+                        attendedClasses = attended,
+                        ratePerClass = rate
                     ),
-                    studentUid = linkedUidForLocalStudent(studentId)
+                    studentUid = studentUid
                 )
+                if (status == FeeStatus.OVERDUE && studentUid.isNotBlank()) {
+                    cloudRepo.sendCloudNotification(
+                        academyId = academyId,
+                        title = "Fee Reminder • $monthKey",
+                        message = "Tuition fee of Rs.${amount.toInt()} is marked ${status.label}. Pay anytime from the Fees tab.",
+                        category = "FEE",
+                        targetStudentUid = studentUid
+                    )
+                }
             }
             _events.tryEmit("Fee marked ${status.label}")
         }

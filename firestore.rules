@@ -41,6 +41,15 @@ service cloud.firestore {
              (listVal.size() == 0 || listVal[0] is string);
     }
 
+    function isValidImageBase64List(listVal, maxCount, maxChars) {
+      return listVal is list &&
+             listVal.size() <= maxCount &&
+             (listVal.size() < 1 || (listVal[0] is string && listVal[0].size() <= maxChars)) &&
+             (listVal.size() < 2 || (listVal[1] is string && listVal[1].size() <= maxChars)) &&
+             (listVal.size() < 3 || (listVal[2] is string && listVal[2].size() <= maxChars)) &&
+             (listVal.size() < 4 || (listVal[3] is string && listVal[3].size() <= maxChars));
+    }
+
     function isSelfJoiningList(oldList, newList) {
       return newList.hasAll(oldList) &&
              newList.size() == oldList.size() + 1 &&
@@ -60,6 +69,12 @@ service cloud.firestore {
       return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
              data.academyName is string && data.academyName.size() >= 1 && data.academyName.size() <= 80 &&
              data.tutorName is string && data.tutorName.size() >= 1 && data.tutorName.size() <= 80 &&
+             (!('tutorPhone' in data) || (data.tutorPhone is string && data.tutorPhone.size() <= 30)) &&
+             (!('tutorWhatsapp' in data) || (data.tutorWhatsapp is string && data.tutorWhatsapp.size() <= 30)) &&
+             (!('tutorEmail' in data) || (data.tutorEmail is string && data.tutorEmail.size() <= 120)) &&
+             (!('callingHours' in data) || (data.callingHours is string && data.callingHours.size() <= 100)) &&
+             (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100)) &&
+             (!('paymentQrBase64' in data) || (data.paymentQrBase64 is string && data.paymentQrBase64.size() <= 160000)) &&
              isValidStringList(data.memberUids, 100) &&
              isValidStringList(data.batchIds, 50) &&
              isValidStringList(data.sessionLogIds, 250) &&
@@ -77,6 +92,8 @@ service cloud.firestore {
              data.timeSlot is string && data.timeSlot.size() >= 1 && data.timeSlot.size() <= 60 &&
              data.meetingLink is string && data.meetingLink.size() <= 300 &&
              data.defaultMonthlyFee is number && data.defaultMonthlyFee >= 0 && data.defaultMonthlyFee <= 1000000 &&
+             (!('billingMode' in data) || (data.billingMode is string && data.billingMode in ['MONTHLY', 'PER_CLASS'])) &&
+             (!('perClassRate' in data) || (data.perClassRate is number && data.perClassRate >= 0 && data.perClassRate <= 100000)) &&
              data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 20 &&
              data.active is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -95,8 +112,9 @@ service cloud.firestore {
              data.cancelled is bool &&
              data.cancellationNote is string && data.cancellationNote.size() <= 300 &&
              data.homeworkImageBase64 is string && data.homeworkImageBase64.size() <= 250000 &&
+             (!('homeworkImagesBase64' in data) || isValidImageBase64List(data.homeworkImagesBase64, 4, 160000)) &&
              data.homeworkImageOriginalKb is int && data.homeworkImageOriginalKb >= 0 && data.homeworkImageOriginalKb <= 100000 &&
-             data.homeworkImageCompressedKb is int && data.homeworkImageCompressedKb >= 0 && data.homeworkImageCompressedKb <= 1000 &&
+             data.homeworkImageCompressedKb is int && data.homeworkImageCompressedKb >= 0 && data.homeworkImageCompressedKb <= 2000 &&
              data.homeworkImageCleared is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -122,6 +140,8 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
              data.phone is string && data.phone.size() <= 30 &&
              data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 1000000 &&
+             (!('billingMode' in data) || (data.billingMode is string && data.billingMode in ['INHERIT', 'MONTHLY', 'PER_CLASS'])) &&
+             (!('perClassRate' in data) || (data.perClassRate is number && data.perClassRate >= 0 && data.perClassRate <= 100000)) &&
              data.active is bool &&
              data.linkedUid is string && data.linkedUid.size() <= 128 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -149,9 +169,11 @@ service cloud.firestore {
              data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80 &&
              data.answerText is string && data.answerText.size() <= 2000 &&
              data.answerImageBase64 is string && data.answerImageBase64.size() <= 250000 &&
+             (!('answerImagesBase64' in data) || isValidImageBase64List(data.answerImagesBase64, 4, 160000)) &&
              data.imageOriginalKb is int && data.imageOriginalKb >= 0 && data.imageOriginalKb <= 100000 &&
-             data.imageCompressedKb is int && data.imageCompressedKb >= 0 && data.imageCompressedKb <= 1000 &&
+             data.imageCompressedKb is int && data.imageCompressedKb >= 0 && data.imageCompressedKb <= 2000 &&
              data.checked is bool &&
+             (!('reviewStatus' in data) || (data.reviewStatus is string && data.reviewStatus in ['SUBMITTED', 'REVIEWED', 'NEEDS_REVISION'])) &&
              data.tutorRemark is string && data.tutorRemark.size() <= 300 &&
              data.imageCleared is bool &&
              data.submittedAt is timestamp && data.submittedAt <= request.time &&
@@ -167,10 +189,41 @@ service cloud.firestore {
              data.studentUid is string && data.studentUid.size() <= 128 &&
              data.monthKey is string && data.monthKey.size() == 7 &&
              data.amount is number && data.amount >= 0 && data.amount <= 1000000 &&
+             (!('billingMode' in data) || (data.billingMode is string && data.billingMode in ['MONTHLY', 'PER_CLASS'])) &&
+             (!('attendedClasses' in data) || (data.attendedClasses is int && data.attendedClasses >= 0 && data.attendedClasses <= 366)) &&
+             (!('ratePerClass' in data) || (data.ratePerClass is number && data.ratePerClass >= 0 && data.ratePerClass <= 100000)) &&
              data.status is string && data.status in ['PAID', 'PENDING', 'OVERDUE'] &&
              data.paidDateIso is string && data.paidDateIso.size() <= 10 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPaymentClaim(data, academyId) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.academyId is string && data.academyId == academyId &&
+             data.studentUid is string && data.studentUid.size() >= 1 && data.studentUid.size() <= 128 &&
+             data.studentId is string && data.studentId.size() <= 64 &&
+             data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80 &&
+             data.monthKey is string && data.monthKey.size() == 7 &&
+             data.amount is number && data.amount >= 0 && data.amount <= 1000000 &&
+             data.upiIdUsed is string && data.upiIdUsed.size() <= 100 &&
+             data.transactionNote is string && data.transactionNote.size() <= 300 &&
+             data.proofImageBase64 is string && data.proofImageBase64.size() <= 160000 &&
+             data.status is string && data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             data.tutorNote is string && data.tutorNote.size() <= 300 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidNotification(data, academyId) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.academyId is string && data.academyId == academyId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+             data.category is string && data.category in ['LIVE_CLASS', 'HOMEWORK', 'FEE', 'REMINDER'] &&
+             data.batchId is string && data.batchId.size() <= 64 &&
+             data.targetStudentUid is string && data.targetStudentUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     match /academies/{academyId} {
@@ -184,7 +237,7 @@ service cloud.firestore {
                        incoming().ownerUid == request.auth.uid &&
                        incoming().memberUids.size() == 0 &&
                        incoming().keys().hasAll(['ownerUid', 'academyName', 'tutorName', 'memberUids', 'batchIds', 'sessionLogIds', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['ownerUid', 'academyName', 'tutorName', 'memberUids', 'batchIds', 'sessionLogIds', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'academyName', 'tutorName', 'tutorPhone', 'tutorWhatsapp', 'tutorEmail', 'callingHours', 'upiId', 'paymentQrBase64', 'memberUids', 'batchIds', 'sessionLogIds', 'createdAt', 'updatedAt']) &&
                        isValidAcademy(incoming());
 
       allow update: if isSignedIn() &&
@@ -195,7 +248,7 @@ service cloud.firestore {
                        (
                          (
                            existing().ownerUid == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['academyName', 'tutorName', 'memberUids', 'batchIds', 'sessionLogIds', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['academyName', 'tutorName', 'tutorPhone', 'tutorWhatsapp', 'tutorEmail', 'callingHours', 'upiId', 'paymentQrBase64', 'memberUids', 'batchIds', 'sessionLogIds', 'updatedAt'])
                          ) ||
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
@@ -215,14 +268,16 @@ service cloud.firestore {
                       (isAcademyOwner(academyId) ||
                        isAcademyMember(academyId) ||
                        (resource != null && resource.data.ownerUid == request.auth.uid));
-        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+        allow list: if isSignedIn() &&
+                       (resource.data.ownerUid == request.auth.uid ||
+                        isAcademyMember(academyId));
 
         allow create: if isSignedIn() &&
                          isValidId(academyId) &&
                          isValidId(batchId) &&
                          isAcademyOwner(academyId) &&
                          incoming().keys().hasAll(['ownerUid', 'academyId', 'localBatchId', 'name', 'subject', 'daysCsv', 'timeSlot', 'meetingLink', 'defaultMonthlyFee', 'colorIndex', 'active', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'localBatchId', 'name', 'subject', 'daysCsv', 'timeSlot', 'meetingLink', 'defaultMonthlyFee', 'colorIndex', 'active', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'localBatchId', 'name', 'subject', 'daysCsv', 'timeSlot', 'meetingLink', 'defaultMonthlyFee', 'billingMode', 'perClassRate', 'colorIndex', 'active', 'createdAt', 'updatedAt']) &&
                          isValidBatch(incoming(), academyId);
 
         allow update: if isSignedIn() &&
@@ -232,7 +287,7 @@ service cloud.firestore {
                          incoming().ownerUid == existing().ownerUid &&
                          incoming().academyId == existing().academyId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['localBatchId', 'name', 'subject', 'daysCsv', 'timeSlot', 'meetingLink', 'defaultMonthlyFee', 'colorIndex', 'active', 'updatedAt']) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localBatchId', 'name', 'subject', 'daysCsv', 'timeSlot', 'meetingLink', 'defaultMonthlyFee', 'billingMode', 'perClassRate', 'colorIndex', 'active', 'updatedAt']) &&
                          isValidBatch(incoming(), academyId);
 
         allow delete: if isSignedIn() &&
@@ -248,14 +303,16 @@ service cloud.firestore {
                       (isAcademyOwner(academyId) ||
                        isAcademyMember(academyId) ||
                        (resource != null && resource.data.ownerUid == request.auth.uid));
-        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+        allow list: if isSignedIn() &&
+                       (resource.data.ownerUid == request.auth.uid ||
+                        isAcademyMember(academyId));
 
         allow create: if isSignedIn() &&
                          isValidId(academyId) &&
                          isValidId(logId) &&
                          isAcademyOwner(academyId) &&
                          incoming().keys().hasAll(['ownerUid', 'academyId', 'batchId', 'localBatchId', 'dateIso', 'topicTaught', 'homeworkAssigned', 'homeworkStatus', 'cancelled', 'cancellationNote', 'homeworkImageBase64', 'homeworkImageOriginalKb', 'homeworkImageCompressedKb', 'homeworkImageCleared', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'batchId', 'localBatchId', 'dateIso', 'topicTaught', 'homeworkAssigned', 'homeworkStatus', 'cancelled', 'cancellationNote', 'homeworkImageBase64', 'homeworkImageOriginalKb', 'homeworkImageCompressedKb', 'homeworkImageCleared', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'batchId', 'localBatchId', 'dateIso', 'topicTaught', 'homeworkAssigned', 'homeworkStatus', 'cancelled', 'cancellationNote', 'homeworkImageBase64', 'homeworkImagesBase64', 'homeworkImageOriginalKb', 'homeworkImageCompressedKb', 'homeworkImageCleared', 'createdAt', 'updatedAt']) &&
                          isValidSessionLog(incoming(), academyId);
 
         allow update: if isSignedIn() &&
@@ -265,7 +322,7 @@ service cloud.firestore {
                          incoming().ownerUid == existing().ownerUid &&
                          incoming().academyId == existing().academyId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['batchId', 'localBatchId', 'dateIso', 'topicTaught', 'homeworkAssigned', 'homeworkStatus', 'cancelled', 'cancellationNote', 'homeworkImageBase64', 'homeworkImageOriginalKb', 'homeworkImageCompressedKb', 'homeworkImageCleared', 'updatedAt']) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['batchId', 'localBatchId', 'dateIso', 'topicTaught', 'homeworkAssigned', 'homeworkStatus', 'cancelled', 'cancellationNote', 'homeworkImageBase64', 'homeworkImagesBase64', 'homeworkImageOriginalKb', 'homeworkImageCompressedKb', 'homeworkImageCleared', 'updatedAt']) &&
                          isValidSessionLog(incoming(), academyId);
 
         allow delete: if isSignedIn() &&
@@ -336,7 +393,7 @@ service cloud.firestore {
                          isValidId(studentId) &&
                          isAcademyOwner(academyId) &&
                          incoming().keys().hasAll(['ownerUid', 'academyId', 'localStudentId', 'batchId', 'localBatchId', 'name', 'phone', 'monthlyFee', 'active', 'linkedUid', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'localStudentId', 'batchId', 'localBatchId', 'name', 'phone', 'monthlyFee', 'active', 'linkedUid', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'localStudentId', 'batchId', 'localBatchId', 'name', 'phone', 'monthlyFee', 'billingMode', 'perClassRate', 'active', 'linkedUid', 'createdAt', 'updatedAt']) &&
                          isValidStudent(incoming(), academyId);
 
         allow update: if isSignedIn() &&
@@ -346,7 +403,7 @@ service cloud.firestore {
                          incoming().ownerUid == existing().ownerUid &&
                          incoming().academyId == existing().academyId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['localStudentId', 'batchId', 'localBatchId', 'name', 'phone', 'monthlyFee', 'active', 'linkedUid', 'updatedAt']) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localStudentId', 'batchId', 'localBatchId', 'name', 'phone', 'monthlyFee', 'billingMode', 'perClassRate', 'active', 'linkedUid', 'updatedAt']) &&
                          isValidStudent(incoming(), academyId);
 
         allow delete: if isSignedIn() &&
@@ -411,10 +468,11 @@ service cloud.firestore {
                          incoming().studentUid == request.auth.uid &&
                          incoming().ownerUid == academyDoc(academyId).data.ownerUid &&
                          incoming().checked == false &&
+                         (!('reviewStatus' in incoming()) || incoming().reviewStatus == 'SUBMITTED') &&
                          incoming().tutorRemark == '' &&
                          incoming().imageCleared == false &&
                          incoming().keys().hasAll(['ownerUid', 'academyId', 'sessionLogId', 'studentUid', 'studentId', 'studentName', 'answerText', 'answerImageBase64', 'imageOriginalKb', 'imageCompressedKb', 'checked', 'tutorRemark', 'imageCleared', 'submittedAt', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'sessionLogId', 'studentUid', 'studentId', 'studentName', 'answerText', 'answerImageBase64', 'imageOriginalKb', 'imageCompressedKb', 'checked', 'tutorRemark', 'imageCleared', 'submittedAt', 'checkedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'sessionLogId', 'studentUid', 'studentId', 'studentName', 'answerText', 'answerImageBase64', 'answerImagesBase64', 'imageOriginalKb', 'imageCompressedKb', 'checked', 'reviewStatus', 'tutorRemark', 'imageCleared', 'submittedAt', 'checkedAt', 'createdAt', 'updatedAt']) &&
                          isValidSubmission(incoming(), academyId);
 
         allow update: if isSignedIn() &&
@@ -429,14 +487,15 @@ service cloud.firestore {
                          (
                            (
                              existing().ownerUid == request.auth.uid &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['checked', 'tutorRemark', 'answerImageBase64', 'imageCompressedKb', 'imageCleared', 'checkedAt', 'studentId', 'updatedAt']) &&
-                             (!incoming().imageCleared || incoming().answerImageBase64 == '')
+                             incoming().diff(existing()).affectedKeys().hasOnly(['checked', 'reviewStatus', 'tutorRemark', 'answerImageBase64', 'answerImagesBase64', 'imageCompressedKb', 'imageCleared', 'checkedAt', 'studentId', 'updatedAt']) &&
+                             (!incoming().imageCleared || (incoming().answerImageBase64 == '' && (!('answerImagesBase64' in incoming()) || incoming().answerImagesBase64.size() == 0)))
                            ) ||
                            (
                              existing().studentUid == request.auth.uid &&
                              existing().checked == false &&
                              incoming().checked == false &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentId', 'answerText', 'answerImageBase64', 'imageOriginalKb', 'imageCompressedKb', 'imageCleared', 'submittedAt', 'updatedAt'])
+                             (!('reviewStatus' in incoming()) || incoming().reviewStatus == 'SUBMITTED') &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentId', 'answerText', 'answerImageBase64', 'answerImagesBase64', 'imageOriginalKb', 'imageCompressedKb', 'imageCleared', 'reviewStatus', 'submittedAt', 'updatedAt'])
                            )
                          );
 
@@ -463,7 +522,7 @@ service cloud.firestore {
                          isValidId(feeId) &&
                          isAcademyOwner(academyId) &&
                          incoming().keys().hasAll(['ownerUid', 'academyId', 'studentId', 'studentUid', 'monthKey', 'amount', 'status', 'paidDateIso', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'studentId', 'studentUid', 'monthKey', 'amount', 'status', 'paidDateIso', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'studentId', 'studentUid', 'monthKey', 'amount', 'billingMode', 'attendedClasses', 'ratePerClass', 'status', 'paidDateIso', 'createdAt', 'updatedAt']) &&
                          isValidFee(incoming(), academyId);
 
         allow update: if isSignedIn() &&
@@ -473,12 +532,93 @@ service cloud.firestore {
                          incoming().ownerUid == existing().ownerUid &&
                          incoming().academyId == existing().academyId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'studentUid', 'monthKey', 'amount', 'status', 'paidDateIso', 'updatedAt']) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'studentUid', 'monthKey', 'amount', 'billingMode', 'attendedClasses', 'ratePerClass', 'status', 'paidDateIso', 'updatedAt']) &&
                          isValidFee(incoming(), academyId);
 
         allow delete: if isSignedIn() &&
                          isValidId(academyId) &&
                          isValidId(feeId) &&
+                         existing().ownerUid == request.auth.uid;
+      }
+
+      match /payment_claims/{claimId} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(claimId) &&
+                      (isAcademyOwner(academyId) ||
+                       (resource == null && isAcademyMember(academyId)) ||
+                       (resource != null &&
+                        (resource.data.ownerUid == request.auth.uid ||
+                         resource.data.studentUid == request.auth.uid)));
+        allow list: if isSignedIn() &&
+                       (resource.data.ownerUid == request.auth.uid ||
+                        resource.data.studentUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(claimId) &&
+                         isAcademyMember(academyId) &&
+                         incoming().studentUid == request.auth.uid &&
+                         incoming().ownerUid == academyDoc(academyId).data.ownerUid &&
+                         incoming().status == 'PENDING' &&
+                         incoming().tutorNote == '' &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'studentUid', 'studentId', 'studentName', 'monthKey', 'amount', 'upiIdUsed', 'transactionNote', 'proofImageBase64', 'status', 'tutorNote', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'studentUid', 'studentId', 'studentName', 'monthKey', 'amount', 'upiIdUsed', 'transactionNote', 'proofImageBase64', 'status', 'tutorNote', 'createdAt', 'updatedAt']) &&
+                         isValidPaymentClaim(incoming(), academyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(claimId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().studentUid == existing().studentUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidPaymentClaim(incoming(), academyId) &&
+                         (
+                           (
+                             existing().ownerUid == request.auth.uid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tutorNote', 'proofImageBase64', 'updatedAt'])
+                           ) ||
+                           (
+                             existing().studentUid == request.auth.uid &&
+                             existing().status != 'APPROVED' &&
+                             incoming().status == 'PENDING' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'studentName', 'amount', 'upiIdUsed', 'transactionNote', 'proofImageBase64', 'status', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(claimId) &&
+                         (existing().ownerUid == request.auth.uid || existing().studentUid == request.auth.uid);
+      }
+
+      match /notifications/{notifId} {
+        allow get: if isSignedIn() &&
+                      isValidId(academyId) &&
+                      isValidId(notifId) &&
+                      (isAcademyOwner(academyId) ||
+                       (isAcademyMember(academyId) &&
+                        (resource == null ||
+                         resource.data.targetStudentUid == '' ||
+                         resource.data.targetStudentUid == request.auth.uid)));
+        allow list: if isSignedIn() &&
+                       (resource.data.ownerUid == request.auth.uid ||
+                        (isAcademyMember(academyId) &&
+                         (resource.data.targetStudentUid == '' ||
+                          resource.data.targetStudentUid == request.auth.uid)));
+
+        allow create: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(notifId) &&
+                         isAcademyOwner(academyId) &&
+                         incoming().keys().hasAll(['ownerUid', 'academyId', 'title', 'message', 'category', 'batchId', 'targetStudentUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'academyId', 'title', 'message', 'category', 'batchId', 'targetStudentUid', 'createdAt']) &&
+                         isValidNotification(incoming(), academyId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(academyId) &&
+                         isValidId(notifId) &&
                          existing().ownerUid == request.auth.uid;
       }
     }

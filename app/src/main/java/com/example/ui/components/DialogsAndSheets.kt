@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AttendanceStatus
 import com.example.data.local.BatchEntity
+import com.example.data.local.BillingMode
 import com.example.data.local.FeeStatus
 import com.example.data.local.HomeworkStatus
 import com.example.data.local.HomeworkSubmissionEntity
@@ -102,6 +104,8 @@ fun BatchEditorDialog(
         timeSlot: String,
         meetingLink: String,
         monthlyFee: Double,
+        billingMode: BillingMode,
+        perClassRate: Double,
         colorIndex: Int
     ) -> Unit
 ) {
@@ -115,9 +119,19 @@ fun BatchEditorDialog(
     }
     var timeSlot by remember { mutableStateOf(initialBatch?.timeSlot ?: "5:00 PM - 6:00 PM") }
     var meetingLink by remember { mutableStateOf(initialBatch?.meetingLink ?: "") }
+    var billingMode by remember {
+        mutableStateOf(
+            initialBatch?.let { BillingMode.fromString(it.billingMode) } ?: BillingMode.MONTHLY
+        )
+    }
     var feeText by remember {
         mutableStateOf(
             initialBatch?.defaultMonthlyFee?.takeIf { it > 0 }?.toInt()?.toString() ?: "1500"
+        )
+    }
+    var perClassRateText by remember {
+        mutableStateOf(
+            initialBatch?.perClassRate?.takeIf { it > 0 }?.toInt()?.toString() ?: "200"
         )
     }
     var colorIndex by remember { mutableIntStateOf(initialBatch?.colorIndex ?: 0) }
@@ -195,14 +209,44 @@ fun BatchEditorDialog(
                         .fillMaxWidth()
                         .testTag("batch_link_input")
                 )
-                OutlinedTextField(
-                    value = feeText,
-                    onValueChange = { feeText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("Default Monthly Fee") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+
+                Text(
+                    text = "Fee Billing Mode",
+                    style = MaterialTheme.typography.labelLarge
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BillingMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = billingMode == mode,
+                            onClick = { billingMode = mode },
+                            label = { Text(mode.label) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (billingMode == BillingMode.MONTHLY) {
+                    OutlinedTextField(
+                        value = feeText,
+                        onValueChange = { feeText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("Default Monthly Fee (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = perClassRateText,
+                        onValueChange = { perClassRateText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("Rate Per Class Attended (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 Text(
                     text = "Batch Color",
                     style = MaterialTheme.typography.labelLarge
@@ -240,7 +284,8 @@ fun BatchEditorDialog(
             Button(
                 onClick = {
                     val fee = feeText.toDoubleOrNull() ?: 0.0
-                    onSave(name, subject, selectedDays, timeSlot, meetingLink, fee, colorIndex)
+                    val rate = perClassRateText.toDoubleOrNull() ?: 200.0
+                    onSave(name, subject, selectedDays, timeSlot, meetingLink, fee, billingMode, rate, colorIndex)
                 },
                 enabled = name.isNotBlank() && subject.isNotBlank(),
                 modifier = Modifier
@@ -265,14 +310,15 @@ fun BatchEditorDialog(
 fun EditMeetingLinkDialog(
     batch: BatchEntity,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit
+    onSave: (link: String, notifyStudents: Boolean) -> Unit
 ) {
     var link by remember { mutableStateOf(batch.meetingLink) }
+    var notifyStudents by remember { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Live Class Link") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Paste a Google Meet or Zoom URL for ${batch.name}.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -288,11 +334,26 @@ fun EditMeetingLinkDialog(
                         .fillMaxWidth()
                         .testTag("edit_link_field")
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Send live class alert to students",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = notifyStudents,
+                        onCheckedChange = { notifyStudents = it }
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(link) },
+                onClick = { onSave(link, notifyStudents) },
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("save_link_button")
@@ -318,7 +379,14 @@ fun StudentEditorDialog(
     initialStudent: StudentEntity? = null,
     defaultBatchId: Long? = null,
     onDismiss: () -> Unit,
-    onSave: (batchId: Long, name: String, phone: String, monthlyFee: Double) -> Unit
+    onSave: (
+        batchId: Long,
+        name: String,
+        phone: String,
+        monthlyFee: Double,
+        billingMode: String,
+        perClassRate: Double
+    ) -> Unit
 ) {
     val initialBatch = batches.firstOrNull {
         it.id == (initialStudent?.batchId ?: defaultBatchId)
@@ -328,10 +396,17 @@ fun StudentEditorDialog(
     var batchDropdownExpanded by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initialStudent?.name ?: "") }
     var phone by remember { mutableStateOf(initialStudent?.phone ?: "") }
+    var billingOverride by remember { mutableStateOf(initialStudent?.billingMode ?: "INHERIT") }
     var feeText by remember {
         mutableStateOf(
             (initialStudent?.monthlyFee ?: initialBatch?.defaultMonthlyFee ?: 1500.0)
                 .takeIf { it > 0 }?.toInt()?.toString() ?: "1500"
+        )
+    }
+    var rateText by remember {
+        mutableStateOf(
+            (initialStudent?.perClassRate?.takeIf { it > 0 } ?: initialBatch?.perClassRate ?: 200.0)
+                .toInt().toString()
         )
     }
 
@@ -381,8 +456,13 @@ fun StudentEditorDialog(
                                 text = { Text("${batch.name} (${batch.subject})") },
                                 onClick = {
                                     selectedBatch = batch
-                                    if (initialStudent == null && batch.defaultMonthlyFee > 0) {
-                                        feeText = batch.defaultMonthlyFee.toInt().toString()
+                                    if (initialStudent == null) {
+                                        if (batch.defaultMonthlyFee > 0) {
+                                            feeText = batch.defaultMonthlyFee.toInt().toString()
+                                        }
+                                        if (batch.perClassRate > 0) {
+                                            rateText = batch.perClassRate.toInt().toString()
+                                        }
                                     }
                                     batchDropdownExpanded = false
                                 }
@@ -401,21 +481,62 @@ fun StudentEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
-                    value = feeText,
-                    onValueChange = { feeText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("Monthly Fee") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Text("Student Fee Plan", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "INHERIT" to "Use Batch Plan",
+                        BillingMode.MONTHLY.name to "Monthly",
+                        BillingMode.PER_CLASS.name to "Per Class"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = billingOverride == key,
+                            onClick = { billingOverride = key },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                val showPerClass = billingOverride == BillingMode.PER_CLASS.name ||
+                    (billingOverride == "INHERIT" && selectedBatch?.billingMode == BillingMode.PER_CLASS.name)
+
+                if (showPerClass) {
+                    OutlinedTextField(
+                        value = rateText,
+                        onValueChange = { rateText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("Per-Class Rate (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = feeText,
+                        onValueChange = { feeText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("Monthly Fee (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     val bId = selectedBatch?.id ?: return@Button
-                    onSave(bId, name, phone, feeText.toDoubleOrNull() ?: 0.0)
+                    onSave(
+                        bId,
+                        name,
+                        phone,
+                        feeText.toDoubleOrNull() ?: 0.0,
+                        billingOverride,
+                        rateText.toDoubleOrNull() ?: 0.0
+                    )
                 },
                 enabled = name.isNotBlank() && selectedBatch != null,
                 modifier = Modifier
@@ -444,20 +565,21 @@ fun SessionLogDialog(
     initialTopic: String,
     initialHomework: String,
     initialHomeworkStatus: HomeworkStatus,
-    initialImageBase64: String = "",
+    initialImages: List<String> = emptyList(),
     initialOriginalKb: Int = 0,
     initialCompressedKb: Int = 0,
     initialImageCleared: Boolean = false,
-    onPreviewImage: (title: String, subtitle: String, base64: String) -> Unit = { _, _, _ -> },
+    onPreviewImages: (title: String, subtitle: String, images: List<String>, initialIndex: Int) -> Unit = { _, _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (
         topic: String,
         homework: String,
         status: HomeworkStatus,
-        imageBase64: String,
+        images: List<String>,
         originalKb: Int,
         compressedKb: Int,
-        imageCleared: Boolean
+        imageCleared: Boolean,
+        notifyStudents: Boolean
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -465,33 +587,43 @@ fun SessionLogDialog(
     var topic by remember { mutableStateOf(initialTopic) }
     var homework by remember { mutableStateOf(initialHomework) }
     var hwStatus by remember { mutableStateOf(initialHomeworkStatus) }
-    var imageBase64 by remember { mutableStateOf(initialImageBase64) }
+    var imagesList by remember { mutableStateOf(initialImages.filter { it.isNotBlank() }.take(4)) }
     var originalKb by remember { mutableIntStateOf(initialOriginalKb) }
     var compressedKb by remember { mutableIntStateOf(initialCompressedKb) }
     var imageCleared by remember { mutableStateOf(initialImageCleared) }
     var enhanceReadability by remember { mutableStateOf(true) }
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var notifyStudents by remember { mutableStateOf(true) }
+    var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var isCompressing by remember { mutableStateOf(false) }
     var compressError by remember { mutableStateOf<String?>(null) }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            selectedUri = uri
+    val multiPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(4)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingUris = uris
             compressError = null
         }
     }
 
-    LaunchedEffect(selectedUri, enhanceReadability) {
-        val uri = selectedUri ?: return@LaunchedEffect
+    LaunchedEffect(pendingUris) {
+        if (pendingUris.isEmpty()) return@LaunchedEffect
         isCompressing = true
         compressError = null
         try {
-            val result = ImageCompressor.compressFromUri(context, uri, enhanceReadability)
-            imageBase64 = result.base64
-            originalKb = result.originalKb
-            compressedKb = result.compressedKb
+            val remainingSlots = (4 - imagesList.size).coerceAtLeast(1)
+            val newImgs = mutableListOf<String>()
+            var addedOrig = 0
+            var addedComp = 0
+            for (uri in pendingUris.take(remainingSlots)) {
+                val res = ImageCompressor.compressFromUri(context, uri, enhanceReadability)
+                newImgs.add(res.base64)
+                addedOrig += res.originalKb
+                addedComp += res.compressedKb
+            }
+            imagesList = (imagesList + newImgs).take(4)
+            originalKb += addedOrig
+            compressedKb += addedComp
             imageCleared = false
             if (hwStatus == HomeworkStatus.NONE) {
                 hwStatus = HomeworkStatus.ASSIGNED
@@ -499,6 +631,7 @@ fun SessionLogDialog(
         } catch (e: Exception) {
             compressError = e.message ?: "Failed to compress image"
         } finally {
+            pendingUris = emptyList()
             isCompressing = false
         }
     }
@@ -544,7 +677,7 @@ fun SessionLogDialog(
                         .testTag("session_homework_input")
                 )
 
-                // Readable Auto-Compressed Photo Attachment
+                // Multi-photo Homework Worksheet Attachment (Up to 4 photos)
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = ext.subtleSurface,
@@ -573,11 +706,11 @@ fun SessionLogDialog(
                                 )
                                 Column {
                                     Text(
-                                        text = "Enhance Text Readability",
+                                        text = "Enhance & Compress (${imagesList.size}/4)",
                                         style = MaterialTheme.typography.labelLarge
                                     )
                                     Text(
-                                        text = "Auto-compresses & sharpens notes",
+                                        text = "Attach up to 4 readable pages",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -593,7 +726,7 @@ fun SessionLogDialog(
                         if (isCompressing) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Text(
-                                text = "Compressing photo while preserving text clarity...",
+                                text = "Compressing pages while preserving text clarity...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -607,56 +740,66 @@ fun SessionLogDialog(
                             )
                         }
 
-                        if (imageBase64.isNotBlank()) {
-                            Box(
+                        if (imagesList.isNotEmpty()) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(140.dp)
-                                    .clip(MaterialTheme.shapes.small)
-                                    .clickable {
-                                        onPreviewImage(
-                                            "Homework Worksheet",
-                                            "$batchName • ${compressedKb} KB (from ${originalKb} KB)",
-                                            imageBase64
-                                        )
-                                    }
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CompressedThumbnailPreview(
-                                    imageBase64 = imageBase64,
-                                    contentDescription = "Homework worksheet preview",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(140.dp)
-                                )
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                imagesList.forEachIndexed { idx, imgB64 ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(120.dp)
+                                            .height(110.dp)
+                                            .clip(MaterialTheme.shapes.small)
+                                            .clickable {
+                                                onPreviewImages(
+                                                    "Homework Worksheet",
+                                                    "$batchName • ${compressedKb} KB (${imagesList.size} page(s))",
+                                                    imagesList,
+                                                    idx
+                                                )
+                                            }
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ZoomIn,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(14.dp)
+                                        CompressedThumbnailPreview(
+                                            imageBase64 = imgB64,
+                                            contentDescription = "Homework page ${idx + 1}",
+                                            modifier = Modifier
+                                                .width(120.dp)
+                                                .height(110.dp)
                                         )
-                                        Text(
-                                            text = "${originalKb} KB → ${compressedKb} KB",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White
-                                        )
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    imagesList = imagesList.filterIndexed { i, _ -> i != idx }
+                                                    if (imagesList.isEmpty()) {
+                                                        compressedKb = 0
+                                                        imageCleared = true
+                                                    }
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "Remove page",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         } else if (imageCleared) {
                             Text(
-                                text = "Previous worksheet photo was cleared after completion.",
+                                text = "Previous worksheet photos were cleared after completion.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -668,11 +811,11 @@ fun SessionLogDialog(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    photoPicker.launch(
+                                    multiPhotoPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
-                                enabled = !isCompressing,
+                                enabled = !isCompressing && imagesList.size < 4,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -680,13 +823,12 @@ fun SessionLogDialog(
                             ) {
                                 Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (imageBase64.isBlank()) "Attach Photo" else "Replace")
+                                Text(if (imagesList.isEmpty()) "Attach Photos" else "Add More (${imagesList.size}/4)")
                             }
-                            if (imageBase64.isNotBlank()) {
+                            if (imagesList.isNotEmpty()) {
                                 TextButton(
                                     onClick = {
-                                        selectedUri = null
-                                        imageBase64 = ""
+                                        imagesList = emptyList()
                                         compressedKb = 0
                                         imageCleared = true
                                     },
@@ -719,9 +861,25 @@ fun SessionLogDialog(
                     }
                 }
 
-                if (hwStatus == HomeworkStatus.COMPLETED && imageBase64.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = "Note: Saving as Completed automatically clears the attached photo to keep storage light.",
+                        text = "Notify students in Cloud Inbox",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = notifyStudents,
+                        onCheckedChange = { notifyStudents = it }
+                    )
+                }
+
+                if (hwStatus == HomeworkStatus.COMPLETED && imagesList.isNotEmpty()) {
+                    Text(
+                        text = "Note: Saving as Completed automatically clears attached photos to keep storage light.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -731,7 +889,7 @@ fun SessionLogDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(topic, homework, hwStatus, imageBase64, originalKb, compressedKb, imageCleared)
+                    onSave(topic, homework, hwStatus, imagesList, originalKb, compressedKb, imageCleared, notifyStudents)
                 },
                 enabled = !isCompressing,
                 modifier = Modifier
@@ -761,12 +919,12 @@ fun StudentAnswerDialog(
     students: List<StudentEntity>,
     initialStudentId: Long?,
     existingSubmission: HomeworkSubmissionEntity?,
-    onPreviewImage: (title: String, subtitle: String, base64: String) -> Unit,
+    onPreviewImages: (title: String, subtitle: String, images: List<String>, initialIndex: Int) -> Unit,
     onDismiss: () -> Unit,
     onSubmit: (
         studentId: Long,
         answerText: String,
-        imageBase64: String,
+        images: List<String>,
         originalKb: Int,
         compressedKb: Int
     ) -> Unit
@@ -780,8 +938,8 @@ fun StudentAnswerDialog(
     var answerText by remember(existingSubmission?.id) {
         mutableStateOf(existingSubmission?.answerText ?: "")
     }
-    var imageBase64 by remember(existingSubmission?.id) {
-        mutableStateOf(existingSubmission?.answerImageBase64 ?: "")
+    var imagesList by remember(existingSubmission?.id) {
+        mutableStateOf(existingSubmission?.allAnswerImages().orEmpty())
     }
     var originalKb by remember(existingSubmission?.id) {
         mutableIntStateOf(existingSubmission?.imageOriginalKb ?: 0)
@@ -790,31 +948,41 @@ fun StudentAnswerDialog(
         mutableIntStateOf(existingSubmission?.imageCompressedKb ?: 0)
     }
     var enhanceReadability by remember { mutableStateOf(true) }
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var isCompressing by remember { mutableStateOf(false) }
     var compressError by remember { mutableStateOf<String?>(null) }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            selectedUri = uri
+    val multiPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(4)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingUris = uris
             compressError = null
         }
     }
 
-    LaunchedEffect(selectedUri, enhanceReadability) {
-        val uri = selectedUri ?: return@LaunchedEffect
+    LaunchedEffect(pendingUris) {
+        if (pendingUris.isEmpty()) return@LaunchedEffect
         isCompressing = true
         compressError = null
         try {
-            val result = ImageCompressor.compressFromUri(context, uri, enhanceReadability)
-            imageBase64 = result.base64
-            originalKb = result.originalKb
-            compressedKb = result.compressedKb
+            val remainingSlots = (4 - imagesList.size).coerceAtLeast(1)
+            val newImgs = mutableListOf<String>()
+            var addedOrig = 0
+            var addedComp = 0
+            for (uri in pendingUris.take(remainingSlots)) {
+                val res = ImageCompressor.compressFromUri(context, uri, enhanceReadability)
+                newImgs.add(res.base64)
+                addedOrig += res.originalKb
+                addedComp += res.compressedKb
+            }
+            imagesList = (imagesList + newImgs).take(4)
+            originalKb += addedOrig
+            compressedKb += addedComp
         } catch (e: Exception) {
             compressError = e.message ?: "Failed to compress image"
         } finally {
+            pendingUris = emptyList()
             isCompressing = false
         }
     }
@@ -915,7 +1083,7 @@ fun StudentAnswerDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Readable Notebook Photo",
+                                    text = "Readable Answer Photos (${imagesList.size}/4)",
                                     style = MaterialTheme.typography.labelLarge
                                 )
                                 Text(
@@ -947,40 +1115,57 @@ fun StudentAnswerDialog(
                             )
                         }
 
-                        if (imageBase64.isNotBlank()) {
-                            Box(
+                        if (imagesList.isNotEmpty()) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(140.dp)
-                                    .clip(MaterialTheme.shapes.small)
-                                    .clickable {
-                                        onPreviewImage(
-                                            "Your Answer Photo",
-                                            "${compressedKb} KB (compressed from ${originalKb} KB)",
-                                            imageBase64
-                                        )
-                                    }
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CompressedThumbnailPreview(
-                                    imageBase64 = imageBase64,
-                                    contentDescription = "Answer photo preview",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(140.dp)
-                                )
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(8.dp)
-                                ) {
-                                    Text(
-                                        text = "${originalKb} KB → ${compressedKb} KB",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                imagesList.forEachIndexed { idx, imgB64 ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(120.dp)
+                                            .height(110.dp)
+                                            .clip(MaterialTheme.shapes.small)
+                                            .clickable {
+                                                onPreviewImages(
+                                                    "Your Answer Photo",
+                                                    "${compressedKb} KB (from ${originalKb} KB)",
+                                                    imagesList,
+                                                    idx
+                                                )
+                                            }
+                                    ) {
+                                        CompressedThumbnailPreview(
+                                            imageBase64 = imgB64,
+                                            contentDescription = "Answer photo ${idx + 1}",
+                                            modifier = Modifier
+                                                .width(120.dp)
+                                                .height(110.dp)
+                                        )
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    imagesList = imagesList.filterIndexed { i, _ -> i != idx }
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "Remove photo",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -991,11 +1176,11 @@ fun StudentAnswerDialog(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    photoPicker.launch(
+                                    multiPhotoPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
-                                enabled = !isCompressing,
+                                enabled = !isCompressing && imagesList.size < 4,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -1003,13 +1188,12 @@ fun StudentAnswerDialog(
                             ) {
                                 Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (imageBase64.isBlank()) "Attach Answer Photo" else "Replace")
+                                Text(if (imagesList.isEmpty()) "Attach Photos (Up to 4)" else "Add More (${imagesList.size}/4)")
                             }
-                            if (imageBase64.isNotBlank()) {
+                            if (imagesList.isNotEmpty()) {
                                 TextButton(
                                     onClick = {
-                                        selectedUri = null
-                                        imageBase64 = ""
+                                        imagesList = emptyList()
                                         compressedKb = 0
                                     },
                                     colors = ButtonDefaults.textButtonColors(
@@ -1017,7 +1201,7 @@ fun StudentAnswerDialog(
                                     ),
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("Remove")
+                                    Text("Clear")
                                 }
                             }
                         }
@@ -1029,9 +1213,9 @@ fun StudentAnswerDialog(
             Button(
                 onClick = {
                     val st = selectedStudent ?: return@Button
-                    onSubmit(st.id, answerText, imageBase64, originalKb, compressedKb)
+                    onSubmit(st.id, answerText, imagesList, originalKb, compressedKb)
                 },
-                enabled = selectedStudent != null && !isCompressing && (answerText.isNotBlank() || imageBase64.isNotBlank()),
+                enabled = selectedStudent != null && !isCompressing && (answerText.isNotBlank() || imagesList.isNotEmpty()),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("submit_answer_confirm_button")
@@ -1255,7 +1439,11 @@ fun StudentHistoryBottomSheet(
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                text = "Monthly Fee: ${ExportFormatter.formatCurrency(detail.currentFeeAmount)}",
+                                text = if (detail.effectiveBillingMode == BillingMode.PER_CLASS) {
+                                    "${detail.attendedClassesInMonth} classes × ₹${ExportFormatter.formatCurrency(detail.ratePerClass)} = ₹${ExportFormatter.formatCurrency(detail.currentFeeAmount)}"
+                                } else {
+                                    "Monthly Fixed: ₹${ExportFormatter.formatCurrency(detail.currentFeeAmount)}"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

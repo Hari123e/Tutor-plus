@@ -4,7 +4,7 @@ import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class TuitionBackupPayload(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val exportedAtIso: String,
     val batches: List<BackupBatch> = emptyList(),
     val students: List<BackupStudent> = emptyList(),
@@ -25,7 +25,9 @@ data class BackupBatch(
     val defaultMonthlyFee: Double,
     val colorIndex: Int,
     val isActive: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    val billingMode: String = "MONTHLY",
+    val perClassRate: Double = 200.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -36,7 +38,9 @@ data class BackupStudent(
     val phone: String,
     val monthlyFee: Double,
     val isActive: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    val billingMode: String = "INHERIT",
+    val perClassRate: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -63,7 +67,8 @@ data class BackupSessionLog(
     val homeworkImageBase64: String = "",
     val homeworkImageOriginalKb: Int = 0,
     val homeworkImageCompressedKb: Int = 0,
-    val homeworkImageCleared: Boolean = false
+    val homeworkImageCleared: Boolean = false,
+    val homeworkImagesJson: String = "[]"
 )
 
 @JsonClass(generateAdapter = true)
@@ -79,7 +84,9 @@ data class BackupHomeworkSubmission(
     val tutorRemark: String = "",
     val imageCleared: Boolean = false,
     val submittedAt: Long = 0L,
-    val checkedAt: Long? = null
+    val checkedAt: Long? = null,
+    val answerImagesJson: String = "[]",
+    val reviewStatus: String = "SUBMITTED"
 )
 
 @JsonClass(generateAdapter = true)
@@ -90,7 +97,10 @@ data class BackupFeeRecord(
     val amount: Double,
     val status: String,
     val paidDateIso: String?,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val billingMode: String = "MONTHLY",
+    val attendedClasses: Int = 0,
+    val ratePerClass: Double = 0.0
 )
 
 data class RestoreSummary(

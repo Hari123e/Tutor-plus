@@ -2,19 +2,19 @@ package com.example.data.cloud
 
 import android.content.Context
 import com.example.R
+import com.example.data.auth.TutorAcademySettings
 import com.example.data.local.AttendanceEntity
 import com.example.data.local.BatchEntity
+import com.example.data.local.BillingMode
 import com.example.data.local.FeeRecordEntity
 import com.example.data.local.HomeworkSubmissionEntity
 import com.example.data.local.SessionLogEntity
 import com.example.data.local.StudentEntity
-import com.google.firebase.Timestamp
+import com.example.data.local.SubmissionReviewStatus
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -30,6 +30,7 @@ import kotlinx.coroutines.tasks.await
 private const val PREF_CLOUD_PREFIX = "bindu_cloud_prefs_"
 private const val KEY_JOINED_ACADEMY = "joined_academy_id"
 private const val KEY_STUDENT_DISPLAY_NAME = "joined_student_name"
+private const val KEY_LAST_READ_NOTIF_MS = "last_read_notif_ms"
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CloudSyncRepository(
@@ -57,6 +58,13 @@ class CloudSyncRepository(
 
     fun getSavedJoinedStudentName(uid: String): String =
         userPrefs(uid).getString(KEY_STUDENT_DISPLAY_NAME, null) ?: ""
+
+    fun getLastReadNotificationMs(uid: String): Long =
+        userPrefs(uid).getLong(KEY_LAST_READ_NOTIF_MS, 0L)
+
+    fun setLastReadNotificationMs(uid: String, timeMs: Long) {
+        userPrefs(uid).edit().putLong(KEY_LAST_READ_NOTIF_MS, timeMs).apply()
+    }
 
     private fun currentUid(): String? = auth.currentUser?.uid
 
@@ -108,59 +116,40 @@ class CloudSyncRepository(
     }
 
     fun observeTutorWorkspace(uid: String, academyId: String): Flow<CloudClassroomState> {
-        val batchesFlow = observeCollectionByOwner(
-            path = "academies/$academyId/batches",
-            uid = uid,
-            clazz = CloudBatch::class.java
-        )
-        val logsFlow = observeCollectionByOwner(
-            path = "academies/$academyId/session_logs",
-            uid = uid,
-            clazz = CloudSessionLog::class.java
-        )
-        val submissionsFlow = observeCollectionByOwner(
-            path = "academies/$academyId/submissions",
-            uid = uid,
-            clazz = CloudSubmission::class.java
-        )
-        val enrollmentsFlow = observeCollectionByOwner(
-            path = "academies/$academyId/enrollments",
-            uid = uid,
-            clazz = CloudEnrollment::class.java
-        )
-        val studentsFlow = observeCollectionByOwner(
-            path = "academies/$academyId/students",
-            uid = uid,
-            clazz = CloudStudent::class.java
-        )
+        val batchesFlow = observeCollectionByOwner("academies/$academyId/batches", uid, CloudBatch::class.java)
+        val logsFlow = observeCollectionByOwner("academies/$academyId/session_logs", uid, CloudSessionLog::class.java)
+        val submissionsFlow = observeCollectionByOwner("academies/$academyId/submissions", uid, CloudSubmission::class.java)
+        val enrollmentsFlow = observeCollectionByOwner("academies/$academyId/enrollments", uid, CloudEnrollment::class.java)
+        val studentsFlow = observeCollectionByOwner("academies/$academyId/students", uid, CloudStudent::class.java)
+        val claimsFlow = observeCollectionByOwner("academies/$academyId/payment_claims", uid, CloudPaymentClaim::class.java)
+        val notifsFlow = observeCollectionByOwner("academies/$academyId/notifications", uid, CloudNotification::class.java)
 
-        return combine(
+        val coreFlow = combine(
             observeAcademyById(academyId),
             batchesFlow,
             logsFlow,
             submissionsFlow,
-            enrollmentsFlow,
-            studentsFlow
-        ) { args ->
-            val academy = args[0] as CloudAcademy?
-            @Suppress("UNCHECKED_CAST")
-            val batches = args[1] as List<CloudBatch>
-            @Suppress("UNCHECKED_CAST")
-            val logs = args[2] as List<CloudSessionLog>
-            @Suppress("UNCHECKED_CAST")
-            val submissions = args[3] as List<CloudSubmission>
-            @Suppress("UNCHECKED_CAST")
-            val enrollments = args[4] as List<CloudEnrollment>
-            @Suppress("UNCHECKED_CAST")
-            val students = args[5] as List<CloudStudent>
-
+            enrollmentsFlow
+        ) { academy, batches, logs, submissions, enrollments ->
             CloudClassroomState(
                 ownedAcademy = academy,
                 cloudBatches = batches.filter { it.active }.sortedBy { it.localBatchId },
                 cloudSessionLogs = logs.sortedByDescending { it.dateIso },
-                cloudSubmissions = submissions,
-                cloudEnrollments = enrollments,
-                cloudStudents = students
+                cloudSubmissions = submissions.sortedByDescending { it.submittedAt?.toDate()?.time ?: 0L },
+                cloudEnrollments = enrollments
+            )
+        }
+
+        return combine(
+            coreFlow,
+            studentsFlow,
+            claimsFlow,
+            notifsFlow
+        ) { core, students, claims, notifs ->
+            core.copy(
+                cloudStudents = students,
+                cloudPaymentClaims = claims.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L },
+                cloudNotifications = notifs.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
             )
         }
     }
@@ -171,15 +160,18 @@ class CloudSyncRepository(
             if (academy == null || uid !in academy.memberUids) {
                 flowOf(CloudClassroomState(joinedAcademy = academy, joinedAcademyId = academyId))
             } else {
-                val batchFlows = observeDocsByIds(
-                    basePath = "academies/$academyId/batches",
-                    ids = academy.batchIds,
+                // Direct real-time collection listeners eliminate batchIds/sessionLogIds sync lag (<1s updates)
+                val batchesFlow = observeEntireCollection(
+                    path = "academies/$academyId/batches",
                     clazz = CloudBatch::class.java
                 )
-                val logFlows = observeDocsByIds(
-                    basePath = "academies/$academyId/session_logs",
-                    ids = academy.sessionLogIds,
+                val logsFlow = observeEntireCollection(
+                    path = "academies/$academyId/session_logs",
                     clazz = CloudSessionLog::class.java
+                )
+                val myEnrollmentFlow = observeSingleDocument(
+                    docPath = "academies/$academyId/enrollments/$uid",
+                    clazz = CloudEnrollment::class.java
                 )
                 val mySubmissionsFlow = observeCollectionByField(
                     path = "academies/$academyId/submissions",
@@ -205,41 +197,112 @@ class CloudSyncRepository(
                     value = uid,
                     clazz = CloudFeeRecord::class.java
                 )
+                val myClaimsFlow = observeCollectionByField(
+                    path = "academies/$academyId/payment_claims",
+                    field = "studentUid",
+                    value = uid,
+                    clazz = CloudPaymentClaim::class.java
+                )
+                val myNotifsFlow = observeMemberNotifications(
+                    path = "academies/$academyId/notifications",
+                    uid = uid
+                )
 
-                combine(
-                    batchFlows,
-                    logFlows,
+                val partOne = combine(
+                    batchesFlow,
+                    logsFlow,
+                    myEnrollmentFlow,
                     mySubmissionsFlow,
-                    myAttendanceFlow,
-                    myStudentsFlow,
-                    myFeesFlow
-                ) { args ->
-                    @Suppress("UNCHECKED_CAST")
-                    val batches = args[0] as List<CloudBatch>
-                    @Suppress("UNCHECKED_CAST")
-                    val logs = args[1] as List<CloudSessionLog>
-                    @Suppress("UNCHECKED_CAST")
-                    val subs = args[2] as List<CloudSubmission>
-                    @Suppress("UNCHECKED_CAST")
-                    val att = args[3] as List<CloudAttendance>
-                    @Suppress("UNCHECKED_CAST")
-                    val students = args[4] as List<CloudStudent>
-                    @Suppress("UNCHECKED_CAST")
-                    val fees = args[5] as List<CloudFeeRecord>
-
+                    myAttendanceFlow
+                ) { batches, logs, enrollment, subs, att ->
                     CloudClassroomState(
                         joinedAcademy = academy,
                         joinedAcademyId = academyId,
                         cloudBatches = batches.filter { it.active }.sortedBy { it.localBatchId },
                         cloudSessionLogs = logs.sortedByDescending { it.dateIso },
+                        cloudEnrollments = listOfNotNull(enrollment),
                         cloudSubmissions = subs,
-                        cloudAttendance = att.sortedByDescending { it.dateIso },
+                        cloudAttendance = att.sortedByDescending { it.dateIso }
+                    )
+                }
+
+                combine(
+                    partOne,
+                    myStudentsFlow,
+                    myFeesFlow,
+                    myClaimsFlow,
+                    myNotifsFlow
+                ) { base, students, fees, claims, notifs ->
+                    base.copy(
                         cloudStudents = students,
-                        cloudFees = fees
+                        cloudFees = fees,
+                        cloudPaymentClaims = claims.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L },
+                        cloudNotifications = notifs.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
                     )
                 }
             }
         }
+    }
+
+    private fun <T> observeEntireCollection(
+        path: String,
+        clazz: Class<T>
+    ): Flow<List<T>> {
+        return firestore.collection(path)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents.mapNotNull { it.toObjectWithEstimate(clazz) }
+            }
+            .catch { error ->
+                val fsEx = error.unwrapFirestoreException()
+                if (fsEx != null) {
+                    handleFirestoreError(fsEx, OperationType.LIST, path)
+                    emit(emptyList())
+                } else {
+                    throw error
+                }
+            }
+    }
+
+    private fun <T> observeSingleDocument(
+        docPath: String,
+        clazz: Class<T>
+    ): Flow<T?> {
+        return firestore.document(docPath)
+            .snapshots()
+            .map { doc ->
+                if (doc.exists()) doc.toObjectWithEstimate(clazz) else null
+            }
+            .catch { error ->
+                val fsEx = error.unwrapFirestoreException()
+                if (fsEx != null) {
+                    handleFirestoreError(fsEx, OperationType.GET, docPath)
+                    emit(null)
+                } else {
+                    throw error
+                }
+            }
+    }
+
+    private fun observeMemberNotifications(
+        path: String,
+        uid: String
+    ): Flow<List<CloudNotification>> {
+        return firestore.collection(path)
+            .whereIn("targetStudentUid", listOf("", uid))
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents.mapNotNull { it.toObjectWithEstimate(CloudNotification::class.java) }
+            }
+            .catch { error ->
+                val fsEx = error.unwrapFirestoreException()
+                if (fsEx != null) {
+                    handleFirestoreError(fsEx, OperationType.LIST, path)
+                    emit(emptyList())
+                } else {
+                    throw error
+                }
+            }
     }
 
     private fun <T> observeCollectionByOwner(
@@ -271,35 +334,6 @@ class CloudSyncRepository(
             }
     }
 
-    private inline fun <reified T> observeDocsByIds(
-        basePath: String,
-        ids: List<String>,
-        clazz: Class<T>
-    ): Flow<List<T>> {
-        val cleanIds = ids.distinct().filter { it.matches(VALID_ID_REGEX) }
-        if (cleanIds.isEmpty()) return flowOf(emptyList())
-        val docFlows = cleanIds.map { docId ->
-            val docPath = "$basePath/$docId"
-            firestore.document(docPath)
-                .snapshots()
-                .map { doc ->
-                    if (doc.exists()) doc.toObjectWithEstimate(clazz) else null
-                }
-                .catch { error ->
-                    val fsEx = error.unwrapFirestoreException()
-                    if (fsEx != null) {
-                        handleFirestoreError(fsEx, OperationType.GET, docPath)
-                        emit(null)
-                    } else {
-                        throw error
-                    }
-                }
-        }
-        return combine(docFlows) { items ->
-            items.filterNotNull()
-        }
-    }
-
     private fun <T> DocumentSnapshot.toObjectWithEstimate(clazz: Class<T>): T? {
         return toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
@@ -308,7 +342,8 @@ class CloudSyncRepository(
 
     suspend fun ensureOrCreateTutorAcademy(
         academyName: String = "Bindu's Academy",
-        tutorName: String = "Bindu"
+        tutorName: String = "Bindu",
+        settings: TutorAcademySettings? = null
     ): Result<CloudAcademy> {
         val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
         return try {
@@ -346,10 +381,18 @@ class CloudSyncRepository(
                 }
             }
 
+            val effectiveName = (settings?.academyName ?: academyName).trim().take(80).ifEmpty { "Bindu's Academy" }
+            val effectiveTutor = (settings?.tutorName ?: tutorName).trim().take(80).ifEmpty { "Tutor" }
             val payload = hashMapOf(
                 "ownerUid" to uid,
-                "academyName" to academyName.trim().take(80).ifEmpty { "Bindu's Academy" },
-                "tutorName" to tutorName.trim().take(80).ifEmpty { "Tutor" },
+                "academyName" to effectiveName,
+                "tutorName" to effectiveTutor,
+                "tutorPhone" to (settings?.phone ?: "").trim().take(30),
+                "tutorWhatsapp" to (settings?.whatsapp ?: "").trim().take(30),
+                "tutorEmail" to (settings?.email ?: "").trim().take(120),
+                "callingHours" to (settings?.callingHours ?: "").trim().take(100),
+                "upiId" to (settings?.upiId ?: "").trim().take(100),
+                "paymentQrBase64" to (settings?.paymentQrBase64 ?: "").take(155000),
                 "memberUids" to emptyList<String>(),
                 "batchIds" to emptyList<String>(),
                 "sessionLogIds" to emptyList<String>(),
@@ -359,12 +402,40 @@ class CloudSyncRepository(
             firestore.document(path).set(payload).await()
             val created = firestore.document(path).get().await()
                 .toObjectWithEstimate(CloudAcademy::class.java)
-                ?: CloudAcademy(id = code, ownerUid = uid, academyName = academyName, tutorName = tutorName)
+                ?: CloudAcademy(id = code, ownerUid = uid, academyName = effectiveName, tutorName = effectiveTutor)
             Result.success(created)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "academies")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAcademySettings(
+        academyId: String,
+        settings: TutorAcademySettings
+    ): Result<Unit> {
+        val path = "academies/$academyId"
+        return try {
+            firestore.document(path).update(
+                mapOf(
+                    "academyName" to settings.academyName.trim().take(80).ifEmpty { "Bindu's Academy" },
+                    "tutorName" to settings.tutorName.trim().take(80).ifEmpty { "Tutor" },
+                    "tutorPhone" to settings.phone.trim().take(30),
+                    "tutorWhatsapp" to settings.whatsapp.trim().take(30),
+                    "tutorEmail" to settings.email.trim().take(120),
+                    "callingHours" to settings.callingHours.trim().take(100),
+                    "upiId" to settings.upiId.trim().take(100),
+                    "paymentQrBase64" to settings.paymentQrBase64.take(155000),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -378,7 +449,7 @@ class CloudSyncRepository(
         fees: List<FeeRecordEntity>,
         existingLinkedUids: Map<String, String>
     ): Result<Unit> {
-        val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
+        currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
         return try {
             val batchDocIds = mutableListOf<String>()
             val logDocIds = mutableListOf<String>()
@@ -429,6 +500,8 @@ class CloudSyncRepository(
         val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
         val bId = "b_${batch.id}"
         val path = "academies/$academyId/batches/$bId"
+        val safeMode = if (batch.billingMode == BillingMode.PER_CLASS.name) "PER_CLASS" else "MONTHLY"
+        val safeRate = batch.perClassRate.coerceIn(0.0, 100000.0)
         return try {
             val doc = firestore.document(path).get().await()
             if (doc.exists()) {
@@ -441,6 +514,8 @@ class CloudSyncRepository(
                         "timeSlot" to batch.timeSlot.trim().take(60).ifEmpty { "5:00 PM" },
                         "meetingLink" to batch.meetingLink.trim().take(300),
                         "defaultMonthlyFee" to batch.defaultMonthlyFee.coerceIn(0.0, 1000000.0),
+                        "billingMode" to safeMode,
+                        "perClassRate" to safeRate,
                         "colorIndex" to batch.colorIndex.coerceIn(0, 20),
                         "active" to batch.isActive,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -457,6 +532,8 @@ class CloudSyncRepository(
                     "timeSlot" to batch.timeSlot.trim().take(60).ifEmpty { "5:00 PM" },
                     "meetingLink" to batch.meetingLink.trim().take(300),
                     "defaultMonthlyFee" to batch.defaultMonthlyFee.coerceIn(0.0, 1000000.0),
+                    "billingMode" to safeMode,
+                    "perClassRate" to safeRate,
                     "colorIndex" to batch.colorIndex.coerceIn(0, 20),
                     "active" to batch.isActive,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -508,6 +585,12 @@ class CloudSyncRepository(
         val sId = "s_${student.id}"
         val bId = "b_${student.batchId}"
         val path = "academies/$academyId/students/$sId"
+        val safeMode = when (student.billingMode) {
+            BillingMode.PER_CLASS.name -> "PER_CLASS"
+            BillingMode.MONTHLY.name -> "MONTHLY"
+            else -> "INHERIT"
+        }
+        val safeRate = student.perClassRate.coerceIn(0.0, 100000.0)
         return try {
             val doc = firestore.document(path).get().await()
             if (doc.exists()) {
@@ -521,6 +604,8 @@ class CloudSyncRepository(
                         "name" to student.name.trim().take(80).ifEmpty { "Student" },
                         "phone" to student.phone.trim().take(30),
                         "monthlyFee" to student.monthlyFee.coerceIn(0.0, 1000000.0),
+                        "billingMode" to safeMode,
+                        "perClassRate" to safeRate,
                         "active" to student.isActive,
                         "linkedUid" to resolvedUid,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -536,6 +621,8 @@ class CloudSyncRepository(
                     "name" to student.name.trim().take(80).ifEmpty { "Student" },
                     "phone" to student.phone.trim().take(30),
                     "monthlyFee" to student.monthlyFee.coerceIn(0.0, 1000000.0),
+                    "billingMode" to safeMode,
+                    "perClassRate" to safeRate,
                     "active" to student.isActive,
                     "linkedUid" to linkedUid,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -570,9 +657,10 @@ class CloudSyncRepository(
         val lId = sessionLogDocId(log.batchId, log.dateIso)
         val bId = "b_${log.batchId}"
         val path = "academies/$academyId/session_logs/$lId"
+        val safeImages = log.allHomeworkImages().map { it.take(155000) }.take(4)
+        val safeFirstImg = safeImages.firstOrNull() ?: log.homeworkImageBase64.take(250000)
         return try {
             val doc = firestore.document(path).get().await()
-            val safeImg = log.homeworkImageBase64.take(250000)
             if (doc.exists()) {
                 firestore.document(path).update(
                     mapOf(
@@ -584,9 +672,10 @@ class CloudSyncRepository(
                         "homeworkStatus" to log.homeworkStatus,
                         "cancelled" to log.isCancelled,
                         "cancellationNote" to log.cancellationNote.take(300),
-                        "homeworkImageBase64" to safeImg,
+                        "homeworkImageBase64" to safeFirstImg,
+                        "homeworkImagesBase64" to safeImages,
                         "homeworkImageOriginalKb" to log.homeworkImageOriginalKb.coerceIn(0, 100000),
-                        "homeworkImageCompressedKb" to log.homeworkImageCompressedKb.coerceIn(0, 1000),
+                        "homeworkImageCompressedKb" to log.homeworkImageCompressedKb.coerceIn(0, 2000),
                         "homeworkImageCleared" to log.homeworkImageCleared,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -603,9 +692,10 @@ class CloudSyncRepository(
                     "homeworkStatus" to log.homeworkStatus,
                     "cancelled" to log.isCancelled,
                     "cancellationNote" to log.cancellationNote.take(300),
-                    "homeworkImageBase64" to safeImg,
+                    "homeworkImageBase64" to safeFirstImg,
+                    "homeworkImagesBase64" to safeImages,
                     "homeworkImageOriginalKb" to log.homeworkImageOriginalKb.coerceIn(0, 100000),
-                    "homeworkImageCompressedKb" to log.homeworkImageCompressedKb.coerceIn(0, 1000),
+                    "homeworkImageCompressedKb" to log.homeworkImageCompressedKb.coerceIn(0, 2000),
                     "homeworkImageCleared" to log.homeworkImageCleared,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -658,11 +748,13 @@ class CloudSyncRepository(
         return try {
             val doc = firestore.document(path).get().await()
             if (doc.exists()) {
+                val existingUid = doc.getString("studentUid") ?: ""
+                val resolvedStudentUid = studentUid.ifBlank { existingUid }
                 firestore.document(path).update(
                     mapOf(
                         "batchId" to "b_${att.batchId}",
                         "studentId" to "s_${att.studentId}",
-                        "studentUid" to studentUid,
+                        "studentUid" to resolvedStudentUid,
                         "dateIso" to att.dateIso.take(10),
                         "status" to att.status,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -699,15 +791,21 @@ class CloudSyncRepository(
         val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
         val fId = "fee_${fee.studentId}_${fee.monthKey}"
         val path = "academies/$academyId/fees/$fId"
+        val safeMode = if (fee.billingMode == BillingMode.PER_CLASS.name) "PER_CLASS" else "MONTHLY"
         return try {
             val doc = firestore.document(path).get().await()
             if (doc.exists()) {
+                val existingUid = doc.getString("studentUid") ?: ""
+                val resolvedStudentUid = studentUid.ifBlank { existingUid }
                 firestore.document(path).update(
                     mapOf(
                         "studentId" to "s_${fee.studentId}",
-                        "studentUid" to studentUid,
+                        "studentUid" to resolvedStudentUid,
                         "monthKey" to fee.monthKey.take(7),
                         "amount" to fee.amount.coerceIn(0.0, 1000000.0),
+                        "billingMode" to safeMode,
+                        "attendedClasses" to fee.attendedClasses.coerceIn(0, 366),
+                        "ratePerClass" to fee.ratePerClass.coerceIn(0.0, 100000.0),
                         "status" to fee.status,
                         "paidDateIso" to (fee.paidDateIso ?: "").take(10),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -721,6 +819,9 @@ class CloudSyncRepository(
                     "studentUid" to studentUid,
                     "monthKey" to fee.monthKey.take(7),
                     "amount" to fee.amount.coerceIn(0.0, 1000000.0),
+                    "billingMode" to safeMode,
+                    "attendedClasses" to fee.attendedClasses.coerceIn(0, 366),
+                    "ratePerClass" to fee.ratePerClass.coerceIn(0.0, 100000.0),
                     "status" to fee.status,
                     "paidDateIso" to (fee.paidDateIso ?: "").take(10),
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -741,14 +842,17 @@ class CloudSyncRepository(
         academyId: String,
         studentUid: String,
         localStudentId: Long,
+        localBatchId: Long,
         attendanceForStudent: List<AttendanceEntity>,
         feesForStudent: List<FeeRecordEntity>
     ): Result<Unit> {
         val studentDocId = "s_$localStudentId"
+        val batchDocId = "b_$localBatchId"
         return try {
             firestore.document("academies/$academyId/enrollments/$studentUid").update(
                 mapOf(
                     "linkedStudentId" to studentDocId,
+                    "batchId" to batchDocId,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -777,18 +881,22 @@ class CloudSyncRepository(
         academyId: String,
         submissionId: String,
         tutorRemark: String,
+        reviewStatus: SubmissionReviewStatus = SubmissionReviewStatus.REVIEWED,
         clearImageNow: Boolean
     ): Result<Unit> {
         val path = "academies/$academyId/submissions/$submissionId"
         return try {
+            val isApproved = reviewStatus == SubmissionReviewStatus.REVIEWED
             val updates = mutableMapOf<String, Any>(
-                "checked" to true,
-                "tutorRemark" to tutorRemark.trim().take(300).ifEmpty { "Checked" },
+                "checked" to isApproved,
+                "reviewStatus" to reviewStatus.name,
+                "tutorRemark" to tutorRemark.trim().take(300).ifEmpty { reviewStatus.label },
                 "checkedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (clearImageNow) {
                 updates["answerImageBase64"] = ""
+                updates["answerImagesBase64"] = emptyList<String>()
                 updates["imageCompressedKb"] = 0
                 updates["imageCleared"] = true
             }
@@ -802,11 +910,75 @@ class CloudSyncRepository(
         }
     }
 
+    suspend fun reviewPaymentClaim(
+        academyId: String,
+        claimId: String,
+        approve: Boolean,
+        tutorNote: String,
+        clearProofImage: Boolean = approve
+    ): Result<Unit> {
+        val path = "academies/$academyId/payment_claims/$claimId"
+        return try {
+            val updates = mutableMapOf<String, Any>(
+                "status" to if (approve) "APPROVED" else "REJECTED",
+                "tutorNote" to tutorNote.trim().take(300),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (clearProofImage) {
+                updates["proofImageBase64"] = ""
+            }
+            firestore.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendCloudNotification(
+        academyId: String,
+        title: String,
+        message: String,
+        category: String = "REMINDER",
+        batchId: String = "",
+        targetStudentUid: String = ""
+    ): Result<Unit> {
+        val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
+        val notifId = "notif_${System.currentTimeMillis()}_${(100..999).random()}"
+        val path = "academies/$academyId/notifications/$notifId"
+        val safeCategory = when (category) {
+            "LIVE_CLASS", "HOMEWORK", "FEE", "REMINDER" -> category
+            else -> "REMINDER"
+        }
+        return try {
+            val payload = hashMapOf(
+                "ownerUid" to uid,
+                "academyId" to academyId,
+                "title" to title.trim().take(100).ifEmpty { "Academy Update" },
+                "message" to message.trim().take(500).ifEmpty { "Tap to open Bindu's Academy" },
+                "category" to safeCategory,
+                "batchId" to batchId.trim().take(64),
+                "targetStudentUid" to targetStudentUid.trim().take(128),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            firestore.document(path).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Student Cloud Actions ---
 
     suspend fun joinAcademyByCode(
         rawCode: String,
-        studentName: String
+        studentName: String,
+        preferredBatchId: String = ""
     ): Result<CloudAcademy> {
         val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
         val code = rawCode.trim().uppercase()
@@ -844,22 +1016,27 @@ class CloudSyncRepository(
                 ).await()
             }
 
+            val chosenBatch = preferredBatchId.trim().take(64).ifBlank {
+                academy.batchIds.firstOrNull() ?: ""
+            }
             val enrollmentPath = "academies/$code/enrollments/$uid"
             val enrollmentDoc = firestore.document(enrollmentPath).get().await()
             if (enrollmentDoc.exists()) {
-                firestore.document(enrollmentPath).update(
-                    mapOf(
-                        "studentName" to cleanName,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "studentName" to cleanName,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (preferredBatchId.isNotBlank()) {
+                    updates["batchId"] = chosenBatch
+                }
+                firestore.document(enrollmentPath).update(updates).await()
             } else {
                 val enrollPayload = hashMapOf(
                     "ownerUid" to academy.ownerUid,
                     "academyId" to code,
                     "studentUid" to uid,
                     "studentName" to cleanName,
-                    "batchId" to (academy.batchIds.firstOrNull() ?: ""),
+                    "batchId" to chosenBatch,
                     "linkedStudentId" to "",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -879,6 +1056,28 @@ class CloudSyncRepository(
         }
     }
 
+    suspend fun updateEnrollmentBatch(
+        academyId: String,
+        batchId: String
+    ): Result<Unit> {
+        val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "academies/$academyId/enrollments/$uid"
+        return try {
+            firestore.document(path).update(
+                mapOf(
+                    "batchId" to batchId.trim().take(64),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun submitCloudHomeworkAnswer(
         academyId: String,
         ownerUid: String,
@@ -886,15 +1085,16 @@ class CloudSyncRepository(
         studentName: String,
         linkedStudentId: String,
         answerText: String,
-        answerImageBase64: String,
+        answerImagesBase64: List<String>,
         imageOriginalKb: Int,
         imageCompressedKb: Int
     ): Result<Unit> {
         val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
         val subId = "${sessionLogId}_$uid"
         val path = "academies/$academyId/submissions/$subId"
+        val safeImages = answerImagesBase64.filter { it.isNotBlank() }.map { it.take(155000) }.take(4)
+        val firstImage = safeImages.firstOrNull() ?: ""
         return try {
-            val safeImg = answerImageBase64.take(250000)
             val existing = firestore.document(path).get().await()
             if (existing.exists()) {
                 firestore.document(path).update(
@@ -902,9 +1102,11 @@ class CloudSyncRepository(
                         "studentName" to studentName.trim().take(80).ifEmpty { "Student" },
                         "studentId" to linkedStudentId.take(64),
                         "answerText" to answerText.trim().take(2000),
-                        "answerImageBase64" to safeImg,
+                        "answerImageBase64" to firstImage,
+                        "answerImagesBase64" to safeImages,
                         "imageOriginalKb" to imageOriginalKb.coerceIn(0, 100000),
-                        "imageCompressedKb" to imageCompressedKb.coerceIn(0, 1000),
+                        "imageCompressedKb" to imageCompressedKb.coerceIn(0, 2000),
+                        "reviewStatus" to SubmissionReviewStatus.SUBMITTED.name,
                         "imageCleared" to false,
                         "submittedAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -919,13 +1121,73 @@ class CloudSyncRepository(
                     "studentId" to linkedStudentId.take(64),
                     "studentName" to studentName.trim().take(80).ifEmpty { "Student" },
                     "answerText" to answerText.trim().take(2000),
-                    "answerImageBase64" to safeImg,
+                    "answerImageBase64" to firstImage,
+                    "answerImagesBase64" to safeImages,
                     "imageOriginalKb" to imageOriginalKb.coerceIn(0, 100000),
-                    "imageCompressedKb" to imageCompressedKb.coerceIn(0, 1000),
+                    "imageCompressedKb" to imageCompressedKb.coerceIn(0, 2000),
                     "checked" to false,
+                    "reviewStatus" to SubmissionReviewStatus.SUBMITTED.name,
                     "tutorRemark" to "",
                     "imageCleared" to false,
                     "submittedAt" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                firestore.document(path).set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitPaymentClaim(
+        academyId: String,
+        ownerUid: String,
+        studentId: String,
+        studentName: String,
+        monthKey: String,
+        amount: Double,
+        upiIdUsed: String,
+        transactionNote: String,
+        proofImageBase64: String
+    ): Result<Unit> {
+        val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
+        val cleanMonth = monthKey.trim().take(7)
+        val claimId = "claim_${cleanMonth}_$uid"
+        val path = "academies/$academyId/payment_claims/$claimId"
+        return try {
+            val existing = firestore.document(path).get().await()
+            if (existing.exists()) {
+                firestore.document(path).update(
+                    mapOf(
+                        "studentId" to studentId.trim().take(64),
+                        "studentName" to studentName.trim().take(80).ifEmpty { "Student" },
+                        "amount" to amount.coerceIn(0.0, 1000000.0),
+                        "upiIdUsed" to upiIdUsed.trim().take(100),
+                        "transactionNote" to transactionNote.trim().take(300),
+                        "proofImageBase64" to proofImageBase64.take(155000),
+                        "status" to "PENDING",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val payload = hashMapOf(
+                    "ownerUid" to ownerUid,
+                    "academyId" to academyId,
+                    "studentUid" to uid,
+                    "studentId" to studentId.trim().take(64),
+                    "studentName" to studentName.trim().take(80).ifEmpty { "Student" },
+                    "monthKey" to cleanMonth,
+                    "amount" to amount.coerceIn(0.0, 1000000.0),
+                    "upiIdUsed" to upiIdUsed.trim().take(100),
+                    "transactionNote" to transactionNote.trim().take(300),
+                    "proofImageBase64" to proofImageBase64.take(155000),
+                    "status" to "PENDING",
+                    "tutorNote" to "",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )

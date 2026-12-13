@@ -66,6 +66,7 @@ import com.example.data.local.BatchEntity
 import com.example.data.local.HomeworkStatus
 import com.example.data.local.SessionLogEntity
 import com.example.data.local.StudentEntity
+import com.example.data.local.SubmissionReviewStatus
 import com.example.ui.components.CloudAcademyBannerCard
 import com.example.ui.components.CloudSubmissionItemCard
 import com.example.ui.components.CompressedThumbnailPreview
@@ -97,14 +98,26 @@ fun ReportsScreen(
     onAddOrEditLog: (BatchEntity, CalendarDate, SessionLogEntity?) -> Unit,
     onDeleteLog: (SessionLogEntity) -> Unit,
     onClearLogImage: (Long) -> Unit,
-    onCheckSubmission: (submissionId: Long, tutorRemark: String, clearImageNow: Boolean) -> Unit,
-    onCheckCloudSubmission: (submissionId: String, tutorRemark: String, clearImageNow: Boolean) -> Unit = { _, _, _ -> },
+    onCheckSubmission: (
+        submissionId: Long,
+        tutorRemark: String,
+        clearImageNow: Boolean,
+        reviewStatus: SubmissionReviewStatus
+    ) -> Unit,
+    onCheckCloudSubmission: (
+        submissionId: String,
+        tutorRemark: String,
+        reviewStatus: SubmissionReviewStatus,
+        clearImageNow: Boolean
+    ) -> Unit = { _, _, _, _ -> },
     onLinkCloudEnrollment: (CloudEnrollment, StudentEntity) -> Unit = { _, _ -> },
     onSyncCloudNow: () -> Unit = {},
     onCopyAcademyCode: (String) -> Unit = {},
     onShareAcademyCode: (String) -> Unit = {},
+    onOpenAcademySettings: () -> Unit = {},
+    onOpenSendAlert: () -> Unit = {},
     onClearAllCheckedStorage: () -> Unit,
-    onPreviewImage: (title: String, subtitle: String, base64: String) -> Unit,
+    onPreviewImages: (title: String, subtitle: String, images: List<String>, initialIndex: Int) -> Unit,
     onOpenChangeCredentials: () -> Unit,
     onLockTutorSession: () -> Unit,
     modifier: Modifier = Modifier
@@ -145,7 +158,7 @@ fun ReportsScreen(
     }
 
     val filteredLogs = uiState.sessionLogs
-        .filter { !it.isCancelled && (it.topicTaught.isNotBlank() || it.homeworkAssigned.isNotBlank() || it.homeworkImageBase64.isNotBlank()) }
+        .filter { !it.isCancelled && (it.topicTaught.isNotBlank() || it.homeworkAssigned.isNotBlank() || it.allHomeworkImages().isNotEmpty()) }
         .filter { logBatchFilterId == null || it.batchId == logBatchFilterId }
     val batchById = uiState.batches.associateBy { it.id }
     val studentById = uiState.students.associateBy { it.id }
@@ -162,7 +175,9 @@ fun ReportsScreen(
                 isBusy = uiState.isCloudBusy,
                 onSyncNow = onSyncCloudNow,
                 onCopyCode = onCopyAcademyCode,
-                onShareCode = onShareAcademyCode
+                onShareCode = onShareAcademyCode,
+                onOpenSettings = onOpenAcademySettings,
+                onOpenSendAlert = onOpenSendAlert
             )
         }
 
@@ -694,56 +709,67 @@ fun ReportsScreen(
                             )
                         }
 
-                        if (log.homeworkImageBase64.isNotBlank()) {
-                            Box(
+                        val logImages = log.allHomeworkImages()
+                        if (logImages.isNotEmpty()) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(130.dp)
-                                    .clip(MaterialTheme.shapes.small)
-                                    .clickable {
-                                        onPreviewImage(
-                                            "Homework Worksheet",
-                                            "${batch?.name ?: "Batch"} • ${log.homeworkImageCompressedKb} KB",
-                                            log.homeworkImageBase64
-                                        )
-                                    }
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CompressedThumbnailPreview(
-                                    imageBase64 = log.homeworkImageBase64,
-                                    contentDescription = "Homework worksheet",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(130.dp)
-                                )
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                logImages.forEachIndexed { idx, imgB64 ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(if (logImages.size == 1) 240.dp else 150.dp)
+                                            .height(120.dp)
+                                            .clip(MaterialTheme.shapes.small)
+                                            .clickable {
+                                                onPreviewImages(
+                                                    "Homework Worksheet",
+                                                    "${batch?.name ?: "Batch"} • ${log.homeworkImageCompressedKb} KB (${logImages.size} page(s))",
+                                                    logImages,
+                                                    idx
+                                                )
+                                            }
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ZoomIn,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(14.dp)
+                                        CompressedThumbnailPreview(
+                                            imageBase64 = imgB64,
+                                            contentDescription = "Homework worksheet page ${idx + 1}",
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(120.dp)
                                         )
-                                        Text(
-                                            text = "${log.homeworkImageCompressedKb} KB • Zoom",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White
-                                        )
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ZoomIn,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = if (logImages.size > 1) "${idx + 1}/${logImages.size}" else "${log.homeworkImageCompressedKb} KB • Zoom",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         } else if (log.homeworkImageCleared) {
                             Text(
-                                text = "Worksheet photo cleared.",
+                                text = "Worksheet photos cleared.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -762,15 +788,17 @@ fun ReportsScreen(
                             cloudSubs.forEach { cloudSub ->
                                 CloudSubmissionItemCard(
                                     submission = cloudSub,
-                                    onPreviewImage = onPreviewImage,
-                                    onCheckAndClear = onCheckCloudSubmission
+                                    onPreviewImages = onPreviewImages,
+                                    onReviewSubmission = onCheckCloudSubmission
                                 )
                             }
                             submissions.forEach { sub ->
                                 val stName = studentById[sub.studentId]?.name ?: "Student"
+                                val revStatus = SubmissionReviewStatus.fromString(sub.reviewStatus, sub.isChecked)
+                                val ansImages = sub.allAnswerImages()
                                 Surface(
                                     shape = MaterialTheme.shapes.small,
-                                    color = if (sub.isChecked) ext.presentBg else ext.subtleSurface,
+                                    color = if (revStatus == SubmissionReviewStatus.REVIEWED) ext.presentBg else ext.subtleSurface,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
@@ -788,12 +816,20 @@ fun ReportsScreen(
                                             )
                                             Surface(
                                                 shape = RoundedCornerShape(50),
-                                                color = if (sub.isChecked) ext.presentFg.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer
+                                                color = when (revStatus) {
+                                                    SubmissionReviewStatus.REVIEWED -> ext.presentFg.copy(alpha = 0.14f)
+                                                    SubmissionReviewStatus.NEEDS_REVISION -> ext.absentBg
+                                                    SubmissionReviewStatus.SUBMITTED -> MaterialTheme.colorScheme.primaryContainer
+                                                }
                                             ) {
                                                 Text(
-                                                    text = if (sub.isChecked) "Checked" else "Pending Review",
+                                                    text = revStatus.label,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (sub.isChecked) ext.presentFg else MaterialTheme.colorScheme.primary,
+                                                    color = when (revStatus) {
+                                                        SubmissionReviewStatus.REVIEWED -> ext.presentFg
+                                                        SubmissionReviewStatus.NEEDS_REVISION -> ext.absentFg
+                                                        SubmissionReviewStatus.SUBMITTED -> MaterialTheme.colorScheme.primary
+                                                    },
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                                 )
                                             }
@@ -804,43 +840,63 @@ fun ReportsScreen(
                                                 style = MaterialTheme.typography.bodySmall
                                             )
                                         }
-                                        if (sub.answerImageBase64.isNotBlank()) {
-                                            Box(
+                                        if (ansImages.isNotEmpty()) {
+                                            Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(100.dp)
-                                                    .clip(MaterialTheme.shapes.small)
-                                                    .clickable {
-                                                        onPreviewImage(
-                                                            "$stName's Answer",
-                                                            "${sub.imageCompressedKb} KB (from ${sub.imageOriginalKb} KB)",
-                                                            sub.answerImageBase64
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                ansImages.forEachIndexed { idx, imgB64 ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(130.dp)
+                                                            .height(96.dp)
+                                                            .clip(MaterialTheme.shapes.small)
+                                                            .clickable {
+                                                                onPreviewImages(
+                                                                    "$stName's Answer",
+                                                                    "${sub.imageCompressedKb} KB (${ansImages.size} photo(s))",
+                                                                    ansImages,
+                                                                    idx
+                                                                )
+                                                            }
+                                                    ) {
+                                                        CompressedThumbnailPreview(
+                                                            imageBase64 = imgB64,
+                                                            contentDescription = "Answer photo ${idx + 1} by $stName",
+                                                            modifier = Modifier
+                                                                .width(130.dp)
+                                                                .height(96.dp)
                                                         )
                                                     }
-                                            ) {
-                                                CompressedThumbnailPreview(
-                                                    imageBase64 = sub.answerImageBase64,
-                                                    contentDescription = "Answer photo by $stName",
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(100.dp)
-                                                )
+                                                }
                                             }
                                         } else if (sub.imageCleared) {
                                             Text(
-                                                text = "Answer photo cleared after checking.",
+                                                text = "Answer photos cleared after checking.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        if (!sub.isChecked || sub.answerImageBase64.isNotBlank()) {
+                                        if (revStatus != SubmissionReviewStatus.REVIEWED || ansImages.isNotEmpty()) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 OutlinedButton(
                                                     onClick = {
-                                                        onCheckSubmission(sub.id, "Checked", true)
+                                                        onCheckSubmission(sub.id, "Please revise", false, SubmissionReviewStatus.NEEDS_REVISION)
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                ) {
+                                                    Text("Needs Revision", maxLines = 1)
+                                                }
+                                                Button(
+                                                    onClick = {
+                                                        onCheckSubmission(sub.id, "Checked", true, SubmissionReviewStatus.REVIEWED)
                                                     },
                                                     modifier = Modifier
                                                         .weight(1f)
@@ -850,7 +906,7 @@ fun ReportsScreen(
                                                     Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                     Text(
-                                                        text = if (sub.answerImageBase64.isNotBlank()) "Check & Clear Photo" else "Mark Checked",
+                                                        text = if (ansImages.isNotEmpty()) "Approve & Clear" else "Approve",
                                                         maxLines = 1
                                                     )
                                                 }
@@ -866,12 +922,12 @@ fun ReportsScreen(
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (log.homeworkImageBase64.isNotBlank()) {
+                            if (logImages.isNotEmpty()) {
                                 TextButton(
                                     onClick = { onClearLogImage(log.id) },
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("Clear Photo")
+                                    Text("Clear Photos")
                                 }
                             }
                             if (batch != null) {
