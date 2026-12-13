@@ -189,6 +189,28 @@ test("Tutor: can create academy, batches, session logs, students, attendance, fe
     })
   );
 
+  // Tutor can query owned academies
+  await assertSucceeds(
+    tutorDb.collection("academies").where("ownerUid", "==", TUTOR_UID).limit(1).get()
+  );
+
+  // Tutor can check existence (.get) of non-existent subcollection docs before upsert
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("batches").doc("batch_1").get()
+  );
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("session_logs").doc("log_1").get()
+  );
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("students").doc("s_1").get()
+  );
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("attendance").doc("att_1").get()
+  );
+  await assertSucceeds(
+    tutorDb.collection("academies").doc(ACADEMY_ID).collection("fees").doc("fee_1").get()
+  );
+
   // Create batch & update academy index
   await assertSucceeds(
     tutorDb.collection("academies").doc(ACADEMY_ID).collection("batches").doc("batch_1").set({
@@ -249,9 +271,12 @@ test("Student on another phone: can join academy via code, fetch batches/homewor
   const otherDb = testEnv.authenticatedContext(OTHER_STUDENT_UID).firestore(DATABASE_ID);
   const ts = pastTimestamp(2000);
 
-  // Before joining, student cannot read batches/session_logs
+  // Before joining, student cannot read batches/session_logs or non-existent submission
   await assertFails(
     otherDb.collection("academies").doc(ACADEMY_ID).collection("batches").doc("batch_1").get()
+  );
+  await assertFails(
+    otherDb.collection("academies").doc(ACADEMY_ID).collection("submissions").doc(`log_1_${OTHER_STUDENT_UID}`).get()
   );
 
   // Student looks up academy by join code (no PII)
@@ -301,8 +326,11 @@ test("Student on another phone: can join academy via code, fetch batches/homewor
     })
   );
 
-  // Student submits homework answer + compressed image
+  // Student checks if submission exists before creating it, then submits homework answer + compressed image
   const subDocId = `log_1_${OTHER_STUDENT_UID}`;
+  await assertSucceeds(
+    otherDb.collection("academies").doc(ACADEMY_ID).collection("submissions").doc(subDocId).get()
+  );
   await assertSucceeds(
     otherDb.collection("academies").doc(ACADEMY_ID).collection("submissions").doc(subDocId).set({
       ownerUid: TUTOR_UID,

@@ -15,6 +15,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -311,11 +312,19 @@ class CloudSyncRepository(
     ): Result<CloudAcademy> {
         val uid = currentUid() ?: return Result.failure(IllegalStateException("Not signed in"))
         return try {
-            val existing = firestore.collection("academies")
-                .whereEqualTo("ownerUid", uid)
-                .limit(1)
-                .get()
-                .await()
+            val existing = try {
+                firestore.collection("academies")
+                    .whereEqualTo("ownerUid", uid)
+                    .limit(1)
+                    .get(Source.SERVER)
+                    .await()
+            } catch (_: Exception) {
+                firestore.collection("academies")
+                    .whereEqualTo("ownerUid", uid)
+                    .limit(1)
+                    .get()
+                    .await()
+            }
                 .documents
                 .firstOrNull()
                 ?.toObjectWithEstimate(CloudAcademy::class.java)
@@ -325,6 +334,18 @@ class CloudSyncRepository(
 
             val code = generateDefaultAcademyCode(uid)
             val path = "academies/$code"
+            val existingByCode = try {
+                firestore.document(path).get(Source.SERVER).await()
+            } catch (_: Exception) {
+                firestore.document(path).get().await()
+            }
+            if (existingByCode.exists()) {
+                val parsed = existingByCode.toObjectWithEstimate(CloudAcademy::class.java)
+                if (parsed != null && parsed.ownerUid == uid) {
+                    return Result.success(parsed)
+                }
+            }
+
             val payload = hashMapOf(
                 "ownerUid" to uid,
                 "academyName" to academyName.trim().take(80).ifEmpty { "Bindu's Academy" },
@@ -799,9 +820,17 @@ class CloudSyncRepository(
 
         val academyPath = "academies/$code"
         return try {
-            val academyDoc = firestore.document(academyPath).get().await()
+            val academyDoc = try {
+                firestore.document(academyPath).get(Source.SERVER).await()
+            } catch (_: Exception) {
+                firestore.document(academyPath).get().await()
+            }
             if (!academyDoc.exists()) {
-                return Result.failure(IllegalArgumentException("Academy '$code' was not found. Double-check the code from your tutor."))
+                return Result.failure(
+                    IllegalArgumentException(
+                        "Academy '$code' was not found. Make sure your tutor tapped Sync Now and sent you the BND... Academy Join Code."
+                    )
+                )
             }
             val academy = academyDoc.toObjectWithEstimate(CloudAcademy::class.java)
                 ?: return Result.failure(IllegalStateException("Could not load academy details."))

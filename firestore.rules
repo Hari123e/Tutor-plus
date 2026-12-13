@@ -19,16 +19,20 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function academyExists(academyId) {
+      return exists(/databases/$(database)/documents/academies/$(academyId));
+    }
+
     function academyDoc(academyId) {
       return get(/databases/$(database)/documents/academies/$(academyId));
     }
 
     function isAcademyOwner(academyId) {
-      return academyDoc(academyId).data.ownerUid == request.auth.uid;
+      return academyExists(academyId) && academyDoc(academyId).data.ownerUid == request.auth.uid;
     }
 
     function isAcademyMember(academyId) {
-      return request.auth.uid in academyDoc(academyId).data.memberUids;
+      return academyExists(academyId) && request.auth.uid in academyDoc(academyId).data.memberUids;
     }
 
     function isValidStringList(listVal, maxLen) {
@@ -208,7 +212,9 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
                       isValidId(academyId) &&
                       isValidId(batchId) &&
-                      (resource.data.ownerUid == request.auth.uid || isAcademyMember(academyId));
+                      (isAcademyOwner(academyId) ||
+                       isAcademyMember(academyId) ||
+                       (resource != null && resource.data.ownerUid == request.auth.uid));
         allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
 
         allow create: if isSignedIn() &&
@@ -239,7 +245,9 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
                       isValidId(academyId) &&
                       isValidId(logId) &&
-                      (resource.data.ownerUid == request.auth.uid || isAcademyMember(academyId));
+                      (isAcademyOwner(academyId) ||
+                       isAcademyMember(academyId) ||
+                       (resource != null && resource.data.ownerUid == request.auth.uid));
         allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
 
         allow create: if isSignedIn() &&
@@ -270,7 +278,9 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
                       isValidId(academyId) &&
                       isValidId(studentUid) &&
-                      (request.auth.uid == studentUid || resource.data.ownerUid == request.auth.uid);
+                      (request.auth.uid == studentUid ||
+                       isAcademyOwner(academyId) ||
+                       (resource != null && resource.data.ownerUid == request.auth.uid));
         allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
 
         allow create: if isSignedIn() &&
@@ -313,8 +323,10 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
                       isValidId(academyId) &&
                       isValidId(studentId) &&
-                      (resource.data.ownerUid == request.auth.uid ||
-                       (resource.data.linkedUid != '' && resource.data.linkedUid == request.auth.uid));
+                      (isAcademyOwner(academyId) ||
+                       (resource != null &&
+                        (resource.data.ownerUid == request.auth.uid ||
+                         (resource.data.linkedUid != '' && resource.data.linkedUid == request.auth.uid))));
         allow list: if isSignedIn() &&
                        (resource.data.ownerUid == request.auth.uid ||
                         resource.data.linkedUid == request.auth.uid);
@@ -347,8 +359,10 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
                       isValidId(academyId) &&
                       isValidId(attId) &&
-                      (resource.data.ownerUid == request.auth.uid ||
-                       (resource.data.studentUid != '' && resource.data.studentUid == request.auth.uid));
+                      (isAcademyOwner(academyId) ||
+                       (resource != null &&
+                        (resource.data.ownerUid == request.auth.uid ||
+                         (resource.data.studentUid != '' && resource.data.studentUid == request.auth.uid))));
         allow list: if isSignedIn() &&
                        (resource.data.ownerUid == request.auth.uid ||
                         resource.data.studentUid == request.auth.uid);
@@ -381,8 +395,11 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
                       isValidId(academyId) &&
                       isValidId(submissionId) &&
-                      (resource.data.ownerUid == request.auth.uid ||
-                       resource.data.studentUid == request.auth.uid);
+                      (isAcademyOwner(academyId) ||
+                       (resource == null && isAcademyMember(academyId)) ||
+                       (resource != null &&
+                        (resource.data.ownerUid == request.auth.uid ||
+                         resource.data.studentUid == request.auth.uid)));
         allow list: if isSignedIn() &&
                        (resource.data.ownerUid == request.auth.uid ||
                         resource.data.studentUid == request.auth.uid);
@@ -433,8 +450,10 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
                       isValidId(academyId) &&
                       isValidId(feeId) &&
-                      (resource.data.ownerUid == request.auth.uid ||
-                       (resource.data.studentUid != '' && resource.data.studentUid == request.auth.uid));
+                      (isAcademyOwner(academyId) ||
+                       (resource != null &&
+                        (resource.data.ownerUid == request.auth.uid ||
+                         (resource.data.studentUid != '' && resource.data.studentUid == request.auth.uid))));
         allow list: if isSignedIn() &&
                        (resource.data.ownerUid == request.auth.uid ||
                         resource.data.studentUid == request.auth.uid);
