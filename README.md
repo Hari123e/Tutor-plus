@@ -293,12 +293,6 @@ git push origin feature/your-feature
 
 ---
 
-📄 License
-
-No license file is currently specified in the supplied project documentation.
-
-Until an explicit license is added, do not assume that the source code, branding or other project assets are licensed for reuse or redistribution.
-
 ---
 
 <div align="center">🎓 Bindu's Academy
