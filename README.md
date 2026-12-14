@@ -4,10 +4,6 @@ Smart Tuition & Academy Management for Android
 
 Manage students, batches, attendance, homework, fees and classroom activities — all in one place.
 
-""Platform" (https://img.shields.io/badge/Platform-Android-green?logo=android)" (https://developer.android.com/)
-""Language" (https://img.shields.io/badge/Language-Kotlin-purple?logo=kotlin)" (https://kotlinlang.org/)
-""UI" (https://img.shields.io/badge/UI-Jetpack%20Compose-blue)" (https://developer.android.com/compose)
-""Database" (https://img.shields.io/badge/Database-Room-orange)" (https://developer.android.com/training/data-storage/room)
 
 Repository: "Hari123e/Tutor-plus" (https://github.com/Hari123e/Tutor-plus)
 
